@@ -19,8 +19,19 @@ def fa4_function():
 
 def fa4_attention(q, k, v):
     _FA4['calls'] = _FA4.get('calls', 0) + 1
-    out = fa4_function()(q.transpose(1, 2).contiguous(), k.transpose(1, 2).contiguous(), v.transpose(1, 2).contiguous())
-    return (out[0] if isinstance(out, tuple) else out).transpose(1, 2)
+    try:
+        out = fa4_function()(q.transpose(1, 2).contiguous(), k.transpose(1, 2).contiguous(), v.transpose(1, 2).contiguous())
+        return (out[0] if isinstance(out, tuple) else out).transpose(1, 2)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as error:
+        import warnings
+        AxisAttention.FA4 = False
+        warnings.warn(f"tabpoint: FlashAttention-4 failed on this machine ({type(error).__name__}); PyTorch's own attention kernel is used from now on (same results up to rounding)", RuntimeWarning)
+        step = AxisAttention.MAX_BATCH // 2 + 1
+        if q.shape[0] <= AxisAttention.MAX_BATCH:
+            return F.scaled_dot_product_attention(q, k, v)
+        return torch.cat([F.scaled_dot_product_attention(q[i:i + step], k[i:i + step], v[i:i + step]) for i in range(0, q.shape[0], step)])
 fa4_attention = torch._dynamo.disable(fa4_attention)
 
 class AxisAttention(nn.Module):

@@ -26,7 +26,24 @@ def _table(rows=72, columns=6, seed=0):
 def test_parameters_and_clone():
     model = TabPOINTClassifier(checkpoint="somewhere", device="cpu", batch_rows=128, column_subsets_below_rows=50)
     assert clone(model).get_params() == model.get_params()
-    assert set(TabPOINTRegressor().get_params()) == {"checkpoint", "device", "batch_rows", "column_subsets_below_rows"}
+    assert set(TabPOINTRegressor().get_params()) == {"mode", "checkpoint", "device", "batch_rows", "column_subsets_below_rows"}
+
+
+def test_the_fast_mode_changes_large_tables_only():
+    from tabpoint.estimators import _fast_rules
+
+    assert _fast_rules(5_000, 40, 2) == (8, 48)            # 200,000 cells: the default reading
+    assert _fast_rules(5_000, 40, 46) == (2, 48)           # more than 10 classes
+    assert _fast_rules(10_000, 40, 2) == (8, 40)           # 400,000 cells: 10 rounds
+    assert _fast_rules(40_000, 20, 1) == (4, 40)           # long: 4 views + 10 rounds
+    assert _fast_rules(40_000, 20, 46) == (2, 40)
+    assert _fast_rules(500_000, 2, 2) == (8, 48)           # at most 100,000 rows are read at a time: 200,000 cells
+
+
+def test_an_unknown_mode_is_refused():
+    X, labels, _ = _table()
+    with pytest.raises(ValueError):
+        TabPOINTClassifier(mode="thorough", checkpoint="unused").fit(X[:30], labels[:30]).predict_proba(X[30:32])
 
 
 def test_infinite_values_count_as_missing_and_the_input_is_not_changed():

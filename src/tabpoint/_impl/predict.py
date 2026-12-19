@@ -11,26 +11,8 @@ VIEW = dict(transform='identity', signs=None)
 VIEW_TRANSFORMS = ('identity', 'power', 'robust', 'rank')
 
 def yeo_johnson(context, values):
-    from scipy import stats
-    c, v = (context.detach().cpu().numpy().astype(np.float64), values.detach().cpu().numpy().astype(np.float64))
-    out = np.full_like(v, np.nan)
-    for j in range(c.shape[1]):
-        column, ok = (c[np.isfinite(c[:, j]), j], np.isfinite(v[:, j]))
-        if len(column) < 2 or np.ptp(column) == 0:
-            out[ok, j] = v[ok, j]
-            continue
-        try:
-            exponent = float(stats.yeojohnson_normmax(column))
-        except Exception:
-            exponent = 1.0
-        fitted = stats.yeojohnson(column, lmbda=exponent)
-        mean, scale = (fitted.mean(), fitted.std())
-        if not np.isfinite(mean) or not np.isfinite(scale):
-            out[ok, j] = v[ok, j]
-            continue
-        out[ok, j] = (stats.yeojohnson(v[ok, j], lmbda=exponent) - mean) / (scale if scale > 0 else 1.0)
-    bound = np.finfo(np.float32).max
-    return torch.as_tensor(np.clip(out, -bound, bound), device=values.device)
+    from . import power as power
+    return power.yeo_johnson(context, values)
 
 def member_values(table, categorical, keeps, features):
     if VIEW['transform'] == 'identity':

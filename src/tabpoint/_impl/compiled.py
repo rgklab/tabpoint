@@ -34,7 +34,7 @@ def install(model, min_cells=0, backend='inductor', compiled=True, cudnn_rows=0,
 
     def apply_block(self, index, x, context, isolate):
         b, r, c, d = x.shape
-        plain = compiled and self is model and (not self.training) and (context is not None) and (not isolate) and (not torch.is_grad_enabled()) and (STATE['min_cells'] <= b * r * c <= dual.DualAxisBlock.LEAN_CELLS) and (getattr(self, 'blocks2', None) is None) and (not (eager_from_context and context >= eager_from_context))
+        plain = compiled and (not STATE.get('disabled')) and self is model and (not self.training) and (context is not None) and (not isolate) and (not torch.is_grad_enabled()) and (STATE['min_cells'] <= b * r * c <= dual.DualAxisBlock.LEAN_CELLS) and (getattr(self, 'blocks2', None) is None) and (not (eager_from_context and context >= eager_from_context))
         if not plain:
             STATE['eager'] += 1
             return kernel(r, lambda: original(self, index, x, context, isolate))
@@ -42,8 +42,16 @@ def install(model, min_cells=0, backend='inductor', compiled=True, cudnn_rows=0,
             return x
         self.application = index
         start = time.perf_counter()
-        function = compiled_function()
-        out = kernel(r, lambda: function(x, x.new_empty(int(context))))
+        try:
+            function = compiled_function()
+            out = kernel(r, lambda: function(x, x.new_empty(int(context))))
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as error:
+            import warnings
+            STATE['disabled'] = True
+            warnings.warn(f"tabpoint: torch.compile failed on this machine ({type(error).__name__}); the network runs uncompiled from now on (same results up to rounding)", RuntimeWarning)
+            return kernel(r, lambda: original(self, index, x, context, isolate))
         seconds = time.perf_counter() - start
         if seconds > 3.0:
             STATE['slow_calls'].append((round(seconds, 1), b * r * c))

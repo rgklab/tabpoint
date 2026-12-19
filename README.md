@@ -7,6 +7,15 @@ serves classification and regression.
 This package holds the inference code and scikit-learn estimators. It is extracted from the code that produced the reported results:
 a prediction of the package is the prediction of the reported protocol.
 
+## Install
+
+```bash
+pip install git+https://github.com/rgklab/tabpoint
+```
+
+Python 3.10 or newer and PyTorch 2.10 or newer; a CUDA GPU for all but small tables. The weights are a separate download (see the
+model card: https://huggingface.co/rgklab/tabpoint).
+
 ## Use
 
 ```python
@@ -38,6 +47,16 @@ The protocol is fixed; it is the one behind the reported results, and it has no 
 - More than 100,000 training rows: the views rotate over disjoint shards of the rows.
 - Nothing is selected on rows held out of the training rows, and no test row influences another test row's prediction: the same row
   gets the same prediction alone, in any batch and in any order.
+
+## Fast mode
+
+```python
+clf = TabPOINTClassifier(mode="fast")
+```
+
+The same weights, read with less computation on large tables: 2 views per sub-task when there are more than 10 classes, 10 rounds
+of the network instead of 12 from 300,000 cells (training rows x columns) on, and 4 views from 30,000 training rows on. Smaller tables
+get exactly the default mode's prediction.
 
 ## Speed options
 
