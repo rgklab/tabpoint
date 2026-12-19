@@ -1,0 +1,26 @@
+"""Fixed settings of the released prediction protocol, and the package's logger.
+
+The internal modules read their options from SETTINGS (never from the process environment), so a prediction does not depend on the
+caller's shell. The values below are the protocol the reported numbers were produced with; `tabpoint.set_speed_options` changes the two
+execution options, which leave the computation the same up to half-precision rounding.
+"""
+import logging
+
+_logger = logging.getLogger("tabpoint")
+
+SETTINGS = {
+    "POINT_EVAL_DEPTH": "48",            # applications of the shared blocks at prediction time
+    "POINT_VIEWS_REG": "8",              # test-time views (classification takes the estimator's `views` argument: 8)
+    "POINT_CAT": "perm",                 # every view after the first reads its own random order of each categorical column's codes
+    "POINT_ECOC_TASKS": "min",           # more than 10 classes: error-correcting output codes with the smaller number of sub-tasks
+    "POINT_ONEPASS_CELLS": "4000000",    # the trunk runs once per 4,000,000 table cells
+    "POINT_COLUMN_CELLS": "2000000",     # tables wider than 500 columns and above this many cells are read in column subsets
+    "POINT_ROTATE_ROWS": "1000000",      # more than 100,000 training rows: the views rotate over disjoint shards of the rows
+    "POINT_SELECT": "none",              # no step selects anything on rows held out of the training rows
+    "POINT_COMPILE": "",                 # speed option: torch.compile for the trunk's round (off)
+    "POINT_FA4_TOKENS": "0",             # speed option: FlashAttention-4 for long column-attention calls (off)
+}
+
+
+def _log(message=""):
+    _logger.debug("%s", message)

@@ -1,0 +1,86 @@
+"""Tests of the public estimators. The tests that need the model are skipped unless TABPOINT_CHECKPOINT names the weights
+(a folder with config.json and model.safetensors, or a Hugging Face repository "organization/name@revision"); they run on the CPU
+with tiny tables when no GPU is present."""
+import os
+import pickle
+
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.base import clone
+
+from tabpoint import TabPOINTClassifier, TabPOINTRegressor
+from tabpoint.estimators import _frame, _weights_folder
+
+needs_weights = pytest.mark.skipif(not os.environ.get("TABPOINT_CHECKPOINT"), reason="set TABPOINT_CHECKPOINT to the weights")
+
+
+def _table(rows=72, columns=6, seed=0):
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(rows, columns))
+    labels = np.array(["a", "b", "c"])[np.arange(rows) % 3]
+    X[:, 0] += 4.0 * (np.arange(rows) % 3)
+    return X, labels, 2.0 * X[:, 1] + 0.1 * rng.normal(size=rows)
+
+
+def test_parameters_and_clone():
+    model = TabPOINTClassifier(checkpoint="somewhere", device="cpu", batch_rows=128, column_subsets_below_rows=50)
+    assert clone(model).get_params() == model.get_params()
+    assert set(TabPOINTRegressor().get_params()) == {"checkpoint", "device", "batch_rows", "column_subsets_below_rows"}
+
+
+def test_infinite_values_count_as_missing_and_the_input_is_not_changed():
+    frame = pd.DataFrame({"a": [1.0, np.inf, -np.inf], "b": ["x", "y", "z"], 3: [1, 2, 3]})
+    out = _frame(frame)
+    assert np.isnan(out["a"].to_numpy()[1:]).all() and list(out.columns) == ["a", "b", "3"]
+    assert np.isinf(frame["a"].to_numpy()[1:]).all() and list(frame.columns) == ["a", "b", 3]
+    assert np.isnan(_frame(np.array([[1.0, np.inf]])).to_numpy()[0, 1])
+
+
+def test_weights_must_be_named(monkeypatch):
+    monkeypatch.delenv("TABPOINT_CHECKPOINT", raising=False)
+    with pytest.raises(ValueError):
+        _weights_folder(None)
+    with pytest.raises(FileNotFoundError):
+        _weights_folder("not-a-folder-and-not-a-repository")
+
+
+def test_one_class_and_zero_rows_need_no_model():
+    X, _, y = _table()
+    proba = TabPOINTClassifier(checkpoint="unused").fit(X[:10], np.zeros(10, dtype=int)).predict_proba(X[10:14])
+    assert proba.shape == (4, 1) and np.all(proba == 1.0)
+    assert TabPOINTRegressor(checkpoint="unused").fit(X, y).predict(X[:0]).shape == (0,)
+
+
+def test_regression_targets_must_be_finite():
+    X, _, y = _table()
+    y = y.copy()
+    y[3] = np.nan
+    with pytest.raises(ValueError):
+        TabPOINTRegressor().fit(X, y)
+
+
+@needs_weights
+def test_classification_is_inductive_and_pickles():
+    X, labels, _ = _table()
+    model = TabPOINTClassifier().fit(X[:60], labels[:60])
+    proba = model.predict_proba(X[60:])
+    assert proba.shape == (12, 3) and np.allclose(proba.sum(axis=1), 1.0, atol=1e-5)
+    assert (model.predict(X[60:]) == labels[60:]).mean() > 0.8
+    alone = np.vstack([model.predict_proba(X[60 + i:61 + i]) for i in range(3)])
+    np.testing.assert_allclose(alone, proba[:3], rtol=0, atol=1e-4)
+    np.testing.assert_allclose(model.predict_proba(X[60:][::-1])[::-1], proba, rtol=0, atol=1e-4)
+    np.testing.assert_array_equal(pickle.loads(pickle.dumps(model)).predict_proba(X[60:]), proba)
+
+
+@needs_weights
+def test_regression_and_mixed_columns():
+    X, labels, y = _table()
+    prediction = TabPOINTRegressor().fit(X[:60], y[:60]).predict(X[60:])
+    assert np.corrcoef(prediction, y[60:])[0, 1] > 0.95
+    rows = np.arange(len(X))
+    frame = pd.DataFrame({"number": X[:, 0], "infinite": np.where(rows % 9 == 0, np.inf, X[:, 1]), "text": np.array(["u", "v", "w"])[rows % 3],
+                          "category": pd.Categorical(np.array(["lo", "hi"])[rows % 2]), "flag": rows % 2 == 0,
+                          "missing": np.where(rows % 5 == 0, np.nan, X[:, 2])})
+    proba = TabPOINTClassifier().fit(frame.iloc[:60], labels[:60]).predict_proba(frame.iloc[60:])
+    assert proba.shape == (12, 3) and np.isfinite(proba).all()

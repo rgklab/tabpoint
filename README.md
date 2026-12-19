@@ -1,0 +1,70 @@
+# TabPOINT
+
+TabPOINT is a tabular foundation model for classification and regression. It is an in-context model: the pretrained network reads the
+training rows of a table as its context and predicts the other rows in forward passes; nothing is trained per table. One set of weights
+serves classification and regression.
+
+This package holds the inference code and scikit-learn estimators. It is extracted from the code that produced the reported results:
+a prediction of the package is the prediction of the reported protocol.
+
+## Use
+
+```python
+from tabpoint import TabPOINTClassifier, TabPOINTRegressor
+
+clf = TabPOINTClassifier(checkpoint="path/to/weights")    # a folder with config.json and model.safetensors,
+                                                           # or a Hugging Face repository "organization/name@revision"
+clf.fit(X_train, y_train)                                  # stores the training table as the context
+proba = clf.predict_proba(X_test)
+
+reg = TabPOINTRegressor(checkpoint="path/to/weights").fit(X_train, y_train)
+y_hat = reg.predict(X_test)
+```
+
+`X` is a pandas DataFrame or a NumPy array. Numeric, boolean, text and categorical columns and missing values are accepted as they are;
+no imputation, scaling or encoding is needed; an infinite value counts as missing. The weights can also be named by the environment
+variable `TABPOINT_CHECKPOINT`.
+
+## What a prediction does
+
+The protocol is fixed; it is the one behind the reported results, and it has no tuning parameters.
+
+- Columns: numbers are standardized with the training rows' mean and deviation; every other column becomes the rank of its value among
+  the training rows' values; missing values stay missing.
+- Views: 8 passes over the table, each with its own transform of the numeric columns (and, after the first, its own order of every
+  categorical column's codes); the predictions of the views are averaged.
+- Classification with more than 10 classes: error-correcting output codes over 10-class reads.
+- Tables wider than 500 columns with more than 2,000,000 cells: 8 passes over random subsets of 500 columns.
+- More than 100,000 training rows: the views rotate over disjoint shards of the rows.
+- Nothing is selected on rows held out of the training rows, and no test row influences another test row's prediction: the same row
+  gets the same prediction alone, in any batch and in any order.
+
+## Speed options
+
+```python
+import tabpoint
+tabpoint.set_speed_options(compile=True, flash_attention_from=2048)
+```
+
+`compile` runs the network's round through `torch.compile` on tables of at least 150,000 cells; `flash_attention_from` uses
+FlashAttention-4 (`pip install --pre flash-attn-4`, optional) for attention calls of at least that many rows. Both leave the
+computation the same up to half-precision rounding. The reported results were produced with both options on.
+
+## Devices
+
+A CUDA GPU is the intended device (`device="cuda"`, the default when one is present): the network runs in half precision there.
+`device="cpu"` runs it in single precision, which is slow on all but small tables.
+
+## Memory
+
+The context is never reduced to fit a GPU. When a forward pass does not fit, the rows to predict per pass are halved and the pass is
+repeated; predictions do not depend on that number.
+
+## License
+
+- Code (this repository): [PolyForm Noncommercial License 1.0.0](LICENSE). Any noncommercial purpose is permitted, and so is any use
+  by an educational institution or a public research organization.
+- Weights: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0); see the model card.
+- Benchmarks: any person or organization may run the code with the weights to evaluate TabPOINT on a benchmark and publish the
+  results, including on public leaderboards (see `NOTICE`).
+- Commercial use of the code or the weights needs a separate license: contact the RGK Lab, University of Toronto.

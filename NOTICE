@@ -1,0 +1,13 @@
+TabPOINT inference package
+
+Required Notice: Copyright (c) 2026 The TabPOINT Authors, RGK Lab, University of Toronto (https://github.com/rgklab/tabpoint)
+
+The software in this repository is licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+The pretrained weights are distributed separately under the Creative Commons Attribution-NonCommercial 4.0 International license
+(CC BY-NC 4.0); see the model card of the weights.
+
+Additional permission. Any person or organization may run this software, with the pretrained weights, to evaluate TabPOINT on a
+benchmark and may publish the results of that evaluation, including on public leaderboards. This permission adds to the licenses
+above and does not limit them.
+
+For any commercial use of the software or the weights, a separate license is required: contact the RGK Lab, University of Toronto.

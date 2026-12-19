@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tabpoint"
+dynamic = ["version"]
+description = "TabPOINT: a tabular foundation model for classification and regression (inference package)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "PolyForm-Noncommercial-1.0.0" }
+authors = [{ name = "The TabPOINT Authors, RGK Lab, University of Toronto" }]
+keywords = ["tabular", "foundation model", "in-context learning", "classification", "regression"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: Other/Proprietary License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# Tested with torch 2.10 and 2.14, pandas 2.3 and 3.0, scikit-learn 1.6 to 1.9, numpy 2.3 and 2.4, Python 3.11 and 3.13.
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "scikit-learn>=1.6",
+    "scipy>=1.13",
+    "torch>=2.10",
+    "safetensors>=0.4",
+    "huggingface_hub>=0.23",
+]
+
+[project.optional-dependencies]
+# FlashAttention-4 (a pre-release) for long attention calls; optional, see "Speed options" in the README.
+fast = ["flash-attn-4>=4.0.0b43"]
+dev = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/rgklab/tabpoint"
+Weights = "https://huggingface.co/rgklab/tabpoint"
+
+[tool.setuptools.dynamic]
+version = { attr = "tabpoint.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
