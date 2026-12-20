@@ -181,7 +181,7 @@ class DualAxisBlock(nn.Module):
     def forward_in_pieces(self, x, keys=None, isolate=False):
         b, r, c, d = x.shape
         rows, columns = (max(1, self.PIECE_CELLS // (b * c)), max(1, self.PIECE_CELLS // (b * r)))
-        out = torch.empty_like(x)
+        out = torch.empty_like(x) if torch.is_grad_enabled() else x
         for i in range(0, r, rows):
             piece = x[:, i:i + rows]
             n = piece.shape[1]
@@ -449,7 +449,18 @@ class DualAxisDiffusion(TabDiffusion):
         rows = values.shape[1]
         if self.lean and (not self.training) and (not isolate) and (noised is None) and (values.shape[0] * rows * values.shape[2] > self.lean.get('cells', 0)):
             return (self.encode_lean(values, categorical, level, corrupted, keys, types), None, None)
-        x = self.embed(values, categorical, level, corrupted, noised, keys, types)
+        batch, columns = (values.shape[0], values.shape[2])
+        if not self.training and noised is None and self.value_frequencies is not None and (not torch.is_grad_enabled()) and (batch * rows * columns > DualAxisBlock.LEAN_CELLS):
+            mean = self.context_mean(values, categorical, keys)
+            step = max(1, DualAxisBlock.PIECE_CELLS // (batch * columns))
+            first = self.embed(values[:, :step], categorical, level[:, :step], corrupted[:, :step], None, keys, types, mean=mean)
+            x = first.new_empty((batch, rows) + tuple(first.shape[2:]))
+            x[:, :step] = first
+            del first
+            for i in range(step, rows, step):
+                x[:, i:i + step] = self.embed(values[:, i:i + step], categorical, level[:, i:i + step], corrupted[:, i:i + step], None, keys, types, mean=mean)
+        else:
+            x = self.embed(values, categorical, level, corrupted, noised, keys, types)
         return self.run_trunk(x, rows, keys, recompute, isolate)
 
     def embed(self, values, categorical, level, corrupted, noised, keys, types, mean=None):
@@ -512,6 +523,9 @@ class DualAxisDiffusion(TabDiffusion):
                 x = torch.utils.checkpoint.checkpoint(self.apply_block, index, x, context, isolate, use_reentrant=False)
             else:
                 x = self.apply_block(index, x, context, isolate)
+        if not self.training and (not torch.is_grad_enabled()) and getattr(self, 'lean_columns', None) is not None and (not getattr(self, '_lean_sliced', True)) and (x.shape[0] * x.shape[1] * x.shape[2] > DualAxisBlock.LEAN_CELLS):
+            x = x[:, :, self.lean_columns]
+            self._lean_sliced = True
         return (self.final_norm(x), None, None)
     NORM_ELEMENTS = 1 << 28
 

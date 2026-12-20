@@ -13,7 +13,7 @@ SETTINGS = {
     "POINT_VIEWS_REG": "8",              # test-time views (classification takes the estimator's `views` argument: 8)
     "POINT_CAT": "perm",                 # every view after the first reads its own random order of each categorical column's codes
     "POINT_ECOC_TASKS": "min",           # more than 10 classes: error-correcting output codes with the smaller number of sub-tasks
-    "POINT_ONEPASS_CELLS": "4000000",    # the trunk runs once per 4,000,000 table cells
+    "POINT_ONEPASS_CELLS": "16000000",   # the trunk runs once per 16,000,000 table cells (halved down to 4,000,000 when a forward does not fit the GPU)
     "POINT_COLUMN_CELLS": "2000000",     # tables wider than 500 columns and above this many cells are read in column subsets
     "POINT_ROTATE_ROWS": "1000000",      # more than 100,000 training rows: the views rotate over disjoint shards of the rows
     "POINT_SELECT": "none",              # no step selects anything on rows held out of the training rows

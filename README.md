@@ -78,8 +78,10 @@ A CUDA GPU is the intended device (`device="cuda"`, the default when one is pres
 
 ## Memory
 
-The context is never reduced to fit a GPU. When a forward pass does not fit, the rows to predict per pass are halved and the pass is
-repeated; predictions do not depend on that number.
+The context is never reduced to fit a GPU. A forward pass holds the context and as many rows to predict as fit 16,000,000 table cells, so
+that on a large table the context is computed once per view where the GPU allows. When a forward pass does not fit, the cells per pass
+are halved (down to 4,000,000), then the rows to predict per pass, and the pass is repeated; predictions do not depend on these numbers
+beyond half-precision rounding.
 
 ## License
 

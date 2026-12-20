@@ -175,7 +175,9 @@ class _TabPOINT(BaseEstimator):
         default: the environment variable TABPOINT_CHECKPOINT.
     device: "cuda" (also "cuda:1", ...) or "cpu"; default: the GPU when there is one. On a GPU the network runs in half precision
         (the reported results); on the CPU in single precision, which is slow on all but small tables.
-    batch_rows: rows to predict per forward pass (halved automatically when a pass does not fit the GPU; predictions do not depend on it).
+    batch_rows: the least number of rows to predict per forward pass. A forward holds as many rows as fit 16,000,000 table cells next to
+        the context, so that the context is computed once per view where the GPU allows; both numbers are reduced automatically when a
+        forward does not fit the GPU. Predictions do not depend on them beyond half-precision rounding.
     column_subsets_below_rows: a table wider than 500 columns is read in 8 subsets of 500 columns when it holds more than 2,000,000 cells;
         with N > 0 here also when it has fewer than N training rows (a rule for very wide tables with a few dozen rows, e.g. spectra).
     rule_rows: the number of training rows at which the size rules of the reading are evaluated; default: the rows given to `fit`. A harness
@@ -216,20 +218,24 @@ class _TabPOINT(BaseEstimator):
         views, depth = _reading(self.mode, rows, self.n_features_in_, n_out or 1)
         views, depth = getattr(self, "_reading_override", None) or (views, depth)
         chunk = int(self.batch_rows)
+        cells = int(SETTINGS.get("POINT_ONEPASS_CELLS", "0"))
         with _settings(POINT_COLUMN_ROWS=int(self.column_subsets_below_rows), TABPOINT_DEVICE=_device(self.device), POINT_VIEWS_REG=views):
             model = protocol._load(self._checkpoint())
             model.eval_depth = depth
             try:
-                while True:      # rows to predict per forward are halved when a forward does not fit the GPU; the context is never reduced
+                while True:      # when a forward does not fit the GPU: first fewer cells per forward (down to 4,000,000), then fewer rows to predict; the context is never reduced
                     try:
-                        options = dict(_PROTOCOL, chunk=chunk, views=views)
+                        options = dict(_PROTOCOL, chunk=chunk, views=views, onepass=cells)
                         return np.asarray(protocol.diffusion_predict(self._checkpoint(), self._context, self._targets, query, task, n_out=n_out, **options))
                     except torch.OutOfMemoryError:
-                        if chunk <= 250:
+                        if chunk <= 250 and cells <= 4_000_000:
                             raise
                     gc.collect()
                     torch.cuda.empty_cache()
-                    chunk = max(250, chunk // 2)
+                    if cells > 4_000_000:
+                        cells = max(4_000_000, cells // 2)
+                    else:
+                        chunk = max(250, chunk // 2)
             finally:
                 model.eval_depth = _DEPTH
 
