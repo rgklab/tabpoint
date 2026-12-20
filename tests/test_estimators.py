@@ -26,18 +26,29 @@ def _table(rows=72, columns=6, seed=0):
 def test_parameters_and_clone():
     model = TabPOINTClassifier(checkpoint="somewhere", device="cpu", batch_rows=128, column_subsets_below_rows=50)
     assert clone(model).get_params() == model.get_params()
-    assert set(TabPOINTRegressor().get_params()) == {"mode", "checkpoint", "device", "batch_rows", "column_subsets_below_rows"}
+    assert set(TabPOINTRegressor().get_params()) == {"mode", "checkpoint", "device", "batch_rows", "column_subsets_below_rows", "rule_rows"}
 
 
-def test_the_fast_mode_changes_large_tables_only():
-    from tabpoint.estimators import _fast_rules
+def test_the_reading_rules():
+    from tabpoint.estimators import _reading
 
-    assert _fast_rules(5_000, 40, 2) == (8, 48)            # 200,000 cells: the default reading
-    assert _fast_rules(5_000, 40, 46) == (2, 48)           # more than 10 classes
-    assert _fast_rules(10_000, 40, 2) == (8, 40)           # 400,000 cells: 10 rounds
-    assert _fast_rules(40_000, 20, 1) == (4, 40)           # long: 4 views + 10 rounds
-    assert _fast_rules(40_000, 20, 46) == (2, 40)
-    assert _fast_rules(500_000, 2, 2) == (8, 48)           # at most 100,000 rows are read at a time: 200,000 cells
+    assert _reading("default", 5_000, 40, 2) == (8, 48)            # the default reading: 8 views, 12 rounds
+    assert _reading("default", 5_000, 40, 46) == (8, 48)
+    assert _reading("default", 29_999, 400, 2) == (4, 40)          # 12,000,000 cells: a large table by its cells alone
+    assert _reading("default", 40_000, 20, 1) == (8, 48)           # long, but 800,000 cells
+    assert _reading("default", 40_000, 25, 1) == (4, 40)           # 30,000 rows and 1,000,000 cells: large
+    assert _reading("default", 500_000, 2, 2) == (8, 48)           # at most 100,000 rows are read at a time: 200,000 cells
+    assert _reading("default", 500_000, 10, 2) == (4, 40)
+    assert _reading("fast", 5_000, 40, 2) == (4, 48)               # the fast mode: half the views
+    assert _reading("fast", 5_000, 40, 46) == (2, 48)              # more than 10 classes: 2 views per sub-task
+    assert _reading("fast", 40_000, 25, 1) == (4, 40)              # large tables as in the default mode
+    assert _reading("fast", 40_000, 25, 46) == (2, 40)
+
+
+def test_the_size_rules_can_be_told_the_whole_table():
+    X, labels, _ = _table()
+    model = TabPOINTClassifier(rule_rows=1_000_000).fit(X, labels)
+    assert model.rule_rows == 1_000_000 and len(model._context) == len(X)
 
 
 def test_an_unknown_mode_is_refused():

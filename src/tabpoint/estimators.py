@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import os
+import random
 import warnings
 
 import numpy as np
@@ -19,23 +20,27 @@ from sklearn.utils.validation import check_is_fitted
 
 from ._impl._runtime import SETTINGS
 
-# The fast mode reads large tables with less computation; small tables are read exactly as in the default mode.
-_FAST_CELLS = 300_000      # training rows (at most 100,000 are read at a time) x feature columns
-_FAST_LONG_ROWS = 30_000
+# How much computation a prediction takes: test-time views x applications of the shared blocks (4 per round).
+#   default mode: 8 views x 12 rounds; a LARGE table 4 views x 10 rounds.
+#   fast mode:    4 views x 12 rounds; a LARGE table 4 views x 10 rounds; with more than 10 classes 2 views per sub-task of the output coding.
+# LARGE = at least 30,000 training rows and 1,000,000 cells (training rows, of which at most 100,000 are read at a time, x feature columns),
+# or at least 4,000,000 cells. The rule keeps the eight cross-validation fits of a large table within an hour on one GPU.
+_LARGE_ROWS = 30_000
+_LARGE_CELLS = 1_000_000
+_HUGE_CELLS = 4_000_000
 _DEPTH = 48                # applications of the shared blocks = 12 rounds of 4
 
 
-def _fast_rules(rows: int, columns: int, classes: int) -> tuple[int, int]:
-    """(views, block applications) of the fast mode for a table of this shape; (8, 48) is the default mode."""
+def _reading(mode: str, rows: int, columns: int, classes: int) -> tuple[int, int]:
+    """(views, block applications) for a table of this size."""
     rows = min(rows, _PROTOCOL["cap"])
     cells = rows * columns
-    views, depth = 8, _DEPTH
+    large = (rows >= _LARGE_ROWS and cells >= _LARGE_CELLS) or cells >= _HUGE_CELLS
+    if mode == "default":
+        return (4, 40) if large else (8, _DEPTH)
+    views, depth = (4, 40) if large else (4, _DEPTH)
     if classes > 10:
-        views = 2                              # per sub-task of the output coding
-    if cells >= _FAST_CELLS:
-        depth = 40                             # 10 rounds
-        if rows >= _FAST_LONG_ROWS and classes <= 10:
-            views = 4
+        views = 2
     return views, depth
 
 
@@ -117,6 +122,30 @@ def load_weights(checkpoint: str | None = None, device: str | None = None) -> No
         protocol._load(_weights_folder(checkpoint))
 
 
+def warm_up(checkpoint: str | None = None, device: str | None = None) -> None:
+    """Load the weights and, with `torch.compile` switched on, compile the network's round now instead of inside the first large prediction.
+
+    One cheap pass (2 views, 1 round) over a fixed synthetic table just above the compiled path's size. It reads no data of the caller, draws
+    no random numbers and leaves the random number generators as they were. Meant for a harness that warms a process up before it starts
+    timing; a table that needs another specialization of the compiled round still compiles it inside its own prediction."""
+    load_weights(checkpoint, device)
+    if SETTINGS.get("POINT_COMPILE", "") != "1" or _device(device).startswith("cpu"):
+        return
+    rows, columns, context = 5_600, 30, 4_800                      # 168,000 cells: the compiled path starts at 150,000
+    grid = np.arange(rows * columns, dtype=np.float64).reshape(rows, columns)
+    table = np.sin(0.37 * grid) + 0.01 * (grid % 7)                # fixed values, no random numbers
+    labels = np.arange(rows) % 2
+    numpy_state, python_state = np.random.get_state(), random.getstate()
+    try:
+        with torch.random.fork_rng(devices=range(torch.cuda.device_count())):
+            model = TabPOINTClassifier(checkpoint=checkpoint, device=device)
+            model._reading_override = (2, 4)
+            model.fit(table[:context], labels[:context]).predict_proba(table[context:])
+    finally:
+        np.random.set_state(numpy_state)
+        random.setstate(python_state)
+
+
 def _frame(X, columns=None) -> pd.DataFrame:
     """The table as a DataFrame with string column names. An infinite value counts as missing."""
     if isinstance(X, pd.DataFrame):
@@ -138,9 +167,10 @@ def _frame(X, columns=None) -> pd.DataFrame:
 
 class _TabPOINT(BaseEstimator):
     """Parameters
-    mode: "default" - the protocol of the reported results; "fast" - the same weights read with less computation on large tables:
-        2 views per sub-task with more than 10 classes, 10 rounds instead of 12 from 300,000 cells (training rows x columns) on, and
-        4 views from 30,000 training rows on. Tables below these sizes get the default mode's prediction.
+    mode: "default" - the protocol of the reported results: 8 test-time views and 12 rounds of the shared blocks; a large table (at
+        least 30,000 training rows and 1,000,000 cells = training rows x columns, or at least 4,000,000 cells) 4 views and 10 rounds.
+        "fast" - the same weights with half the views: 4 views and 12 rounds, large tables as in the default mode, and 2 views per
+        sub-task of the output coding with more than 10 classes.
     checkpoint: the weights: a folder (config.json + model.safetensors) or a Hugging Face repository `organization/name@revision`;
         default: the environment variable TABPOINT_CHECKPOINT.
     device: "cuda" (also "cuda:1", ...) or "cpu"; default: the GPU when there is one. On a GPU the network runs in half precision
@@ -148,15 +178,19 @@ class _TabPOINT(BaseEstimator):
     batch_rows: rows to predict per forward pass (halved automatically when a pass does not fit the GPU; predictions do not depend on it).
     column_subsets_below_rows: a table wider than 500 columns is read in 8 subsets of 500 columns when it holds more than 2,000,000 cells;
         with N > 0 here also when it has fewer than N training rows (a rule for very wide tables with a few dozen rows, e.g. spectra).
+    rule_rows: the number of training rows at which the size rules of the reading are evaluated; default: the rows given to `fit`. A harness
+        that fits the model on folds of one table and then on the whole table passes the whole table's row count to every fit, so that the
+        folds and the refit read the table in the same way. It changes nothing but which size rule applies.
     """
 
     def __init__(self, mode: str = "default", checkpoint: str | None = None, device: str | None = None, batch_rows: int = 16_000,
-                 column_subsets_below_rows: int = 0):
+                 column_subsets_below_rows: int = 0, rule_rows: int | None = None):
         self.mode = mode
         self.checkpoint = checkpoint
         self.device = device
         self.batch_rows = batch_rows
         self.column_subsets_below_rows = column_subsets_below_rows
+        self.rule_rows = rule_rows
 
     def _checkpoint(self) -> str:
         return _weights_folder(self.checkpoint)
@@ -178,7 +212,9 @@ class _TabPOINT(BaseEstimator):
         query = _frame(X, list(self._context.columns))
         if self.mode not in ("default", "fast"):
             raise ValueError(f"mode must be 'default' or 'fast', got {self.mode!r}")
-        views, depth = (8, _DEPTH) if self.mode == "default" else _fast_rules(len(self._context), self.n_features_in_, n_out or 1)
+        rows = int(self.rule_rows) if self.rule_rows else len(self._context)
+        views, depth = _reading(self.mode, rows, self.n_features_in_, n_out or 1)
+        views, depth = getattr(self, "_reading_override", None) or (views, depth)
         chunk = int(self.batch_rows)
         with _settings(POINT_COLUMN_ROWS=int(self.column_subsets_below_rows), TABPOINT_DEVICE=_device(self.device), POINT_VIEWS_REG=views):
             model = protocol._load(self._checkpoint())

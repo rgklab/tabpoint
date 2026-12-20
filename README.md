@@ -54,9 +54,11 @@ The protocol is fixed; it is the one behind the reported results, and it has no 
 clf = TabPOINTClassifier(mode="fast")
 ```
 
-The same weights, read with less computation on large tables: 2 views per sub-task when there are more than 10 classes, 10 rounds
-of the network instead of 12 from 300,000 cells (training rows x columns) on, and 4 views from 30,000 training rows on. Smaller tables
-get exactly the default mode's prediction.
+The same weights with half the test-time views. The default mode averages 8 views of a table and runs 12 rounds of the network; a
+large table (at least 30,000 training rows and 1,000,000 cells = training rows x columns, or at least 4,000,000 cells) is read with 4
+views and 10 rounds, so that the cross-validation fits of a benchmark stay within its time limit. The fast mode reads every table
+with 4 views (12 rounds; large tables as in the default mode) and, with more than 10 classes, 2 views per sub-task of the output
+coding. Prediction time is proportional to views x rounds: the fast mode takes about half the default mode's time.
 
 ## Speed options
 
