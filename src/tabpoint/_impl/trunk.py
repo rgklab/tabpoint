@@ -27,6 +27,7 @@ def fa4_attention(q, k, v):
     except Exception as error:
         import warnings
         AxisAttention.FA4 = False
+        _FA4['failed'] = type(error).__name__
         warnings.warn(f"tabpoint: FlashAttention-4 failed on this machine ({type(error).__name__}); PyTorch's own attention kernel is used from now on (same results up to rounding)", RuntimeWarning)
         step = AxisAttention.MAX_BATCH // 2 + 1
         if q.shape[0] <= AxisAttention.MAX_BATCH:

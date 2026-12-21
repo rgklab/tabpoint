@@ -33,13 +33,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# FlashAttention-4 (a pre-release) for long attention calls; optional, see "Speed options" in the README.
+# FlashAttention-4 (a pre-release) for long attention calls on a GPU: the reported timings use it, see "Speed options" in the README.
 fast = ["flash-attn-4>=4.0.0b43"]
 dev = ["pytest"]
 
 [project.urls]
 Repository = "https://github.com/rgklab/tabpoint"
-Weights = "https://huggingface.co/rgklab/tabpoint"
+Weights = "https://huggingface.co/kingofabs/tabpoint"
 
 [tool.setuptools.dynamic]
 version = { attr = "tabpoint.__version__" }

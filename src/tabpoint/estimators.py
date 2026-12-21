@@ -49,17 +49,22 @@ _PROTOCOL = dict(cap=100_000, chunk=16_000, impute="none", drop_missing=1., serv
                  cells=4_000_000, cell_bags=4, views=8, dup=0., recipe="transforms", counts=50, select=0, onepass=0)
 
 
+_ASKED = {"flash_attention": False, "missing": ""}      # what set_speed_options was asked for, for speed_status
+
+
 def set_speed_options(compile: bool | None = None, flash_attention_from: int | None = None) -> None:
-    """Execution options; the computation stays the same up to half-precision rounding. Call before the first prediction of a process.
+    """Execution options for a GPU; the computation stays the same up to half-precision rounding. Call before the first prediction of a process.
 
     compile: torch.compile for the trunk's round on tables of at least 150,000 cells (pays off on large tables only).
-    flash_attention_from: use FlashAttention-4 (package `flash_attn` with the `cute` backend) for column-attention calls of at least
-        this many query rows (the reported runs: 2048); 0 switches it off.
+    flash_attention_from: use FlashAttention-4 (package `flash_attn` with the `cute` backend, `pip install --pre flash-attn-4`) for
+        column-attention calls of at least this many query rows (the reported runs: 2048); 0 switches it off. When the package can not
+        be imported the library warns and keeps PyTorch's own attention kernel; `speed_status` then says "not installed".
     """
     if compile is not None:
         SETTINGS["POINT_COMPILE"] = "1" if compile else ""
     if flash_attention_from is not None:
         rows = int(flash_attention_from)
+        _ASKED.update(flash_attention=rows > 0, missing="")
         if rows > 0:
             try:
                 from flash_attn.cute import flash_attn_func  # noqa: F401
@@ -67,12 +72,30 @@ def set_speed_options(compile: bool | None = None, flash_attention_from: int | N
                 warnings.warn(f"tabpoint: FlashAttention-4 is not available here ({type(error).__name__}); long attention calls keep PyTorch's "
                               "own kernel (same results up to rounding, slower on long tables). Install it with: pip install --pre flash-attn-4",
                               RuntimeWarning, stacklevel=2)
+                _ASKED["missing"] = type(error).__name__
                 rows = 0
         SETTINGS["POINT_FA4_TOKENS"] = str(rows)
 
 
-# The released weights: "<organization>/<repository>@<commit>" on the Hugging Face Hub. Set at the public release.
-DEFAULT_WEIGHTS: str | None = None
+def speed_status() -> dict[str, str]:
+    """What the two execution options do in this process: `{"compile": ..., "flash_attention": ...}`.
+
+    Each value is "off" (not switched on), "on", "not installed" (FlashAttention-4 was switched on and its package can not be imported
+    here) or "failed" (the option was switched on and stopped working on this machine during a prediction; the library warned once and
+    continued on the plain path). Both options act on a GPU only. A harness that reports timings can check this after `warm_up`.
+    """
+    from ._impl import compiled, trunk
+    status = {"compile": "off", "flash_attention": "off"}
+    if SETTINGS.get("POINT_COMPILE", "") == "1":
+        status["compile"] = "failed" if compiled.STATE.get("disabled") else "on"
+    if _ASKED["flash_attention"]:
+        status["flash_attention"] = "not installed" if _ASKED["missing"] else ("failed" if trunk._FA4.get("failed") else "on")
+    return status
+
+
+# The released weights: "<account>/<repository>@<commit>" on the Hugging Face Hub (the checkpoint of the reported results; model.safetensors
+# has the SHA-256 781069da9f588ff996733d047fdc1b4927a69f4eaa57a57e7a2066b0fb59ef4c).
+DEFAULT_WEIGHTS: str | None = "kingofabs/tabpoint@a1086a03f8cad284b420938a80de3176525696c0"
 _FOLDERS: dict[str, str] = {}
 
 
@@ -171,8 +194,9 @@ class _TabPOINT(BaseEstimator):
         least 30,000 training rows and 1,000,000 cells = training rows x columns, or at least 4,000,000 cells) 4 views and 10 rounds.
         "fast" - the same weights with half the views: 4 views and 12 rounds, large tables as in the default mode, and 2 views per
         sub-task of the output coding with more than 10 classes.
-    checkpoint: the weights: a folder (config.json + model.safetensors) or a Hugging Face repository `organization/name@revision`;
-        default: the environment variable TABPOINT_CHECKPOINT.
+    checkpoint: the weights: a folder (config.json + model.safetensors) or a Hugging Face repository `account/name@revision`;
+        default: the environment variable TABPOINT_CHECKPOINT when it is set, otherwise the released weights (`DEFAULT_WEIGHTS`, a pinned
+        commit on the Hugging Face Hub, downloaded once into the Hugging Face cache).
     device: "cuda" (also "cuda:1", ...) or "cpu"; default: the GPU when there is one. On a GPU the network runs in half precision
         (the reported results); on the CPU in single precision, which is slow on all but small tables.
     batch_rows: the least number of rows to predict per forward pass. A forward holds as many rows as fit 16,000,000 table cells next to

@@ -66,11 +66,46 @@ def test_infinite_values_count_as_missing_and_the_input_is_not_changed():
 
 
 def test_weights_must_be_named(monkeypatch):
+    import tabpoint.estimators as estimators
+
     monkeypatch.delenv("TABPOINT_CHECKPOINT", raising=False)
+    monkeypatch.setattr(estimators, "DEFAULT_WEIGHTS", None)
     with pytest.raises(ValueError):
         _weights_folder(None)
     with pytest.raises(FileNotFoundError):
         _weights_folder("not-a-folder-and-not-a-repository")
+
+
+def test_the_released_weights_are_a_pinned_commit():
+    import re
+
+    import tabpoint.estimators as estimators
+
+    assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", estimators.DEFAULT_WEIGHTS)
+
+
+def test_speed_status_names_the_path(monkeypatch):
+    import importlib.util
+    import warnings
+
+    import tabpoint
+    import tabpoint.estimators as estimators
+
+    monkeypatch.setitem(estimators.SETTINGS, "POINT_COMPILE", "")
+    monkeypatch.setitem(estimators.SETTINGS, "POINT_FA4_TOKENS", "0")
+    monkeypatch.setitem(estimators._ASKED, "flash_attention", False)
+    monkeypatch.setitem(estimators._ASKED, "missing", "")
+    assert tabpoint.speed_status() == {"compile": "off", "flash_attention": "off"}
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        tabpoint.set_speed_options(compile=True, flash_attention_from=2048)
+    status = tabpoint.speed_status()
+    assert status["compile"] == "on"
+    if importlib.util.find_spec("flash_attn") is None:
+        assert status["flash_attention"] == "not installed"
+        assert any("FlashAttention-4 is not available" in str(w.message) for w in caught)
+    else:
+        assert status["flash_attention"] in ("on", "not installed")
 
 
 def test_one_class_and_zero_rows_need_no_model():

@@ -11,28 +11,30 @@ a prediction of the package is the prediction of the reported protocol.
 
 ```bash
 pip install git+https://github.com/rgklab/tabpoint
+pip install --pre flash-attn-4        # faster attention on long tables, see "Speed options"
 ```
 
-Python 3.10 or newer and PyTorch 2.10 or newer; a CUDA GPU for all but small tables. The weights are a separate download (see the
-model card: https://huggingface.co/rgklab/tabpoint).
+Python 3.10 or newer and PyTorch 2.10 or newer; a CUDA GPU for all but small tables. The weights are downloaded from the Hugging Face
+Hub on first use (model card and license: https://huggingface.co/kingofabs/tabpoint). Access is gated: accept the conditions on the
+model page and log in with `hf auth login`.
 
 ## Use
 
 ```python
 from tabpoint import TabPOINTClassifier, TabPOINTRegressor
 
-clf = TabPOINTClassifier(checkpoint="path/to/weights")    # a folder with config.json and model.safetensors,
-                                                           # or a Hugging Face repository "organization/name@revision"
+clf = TabPOINTClassifier()                                 # the released weights, at the commit pinned in the package
 clf.fit(X_train, y_train)                                  # stores the training table as the context
 proba = clf.predict_proba(X_test)
 
-reg = TabPOINTRegressor(checkpoint="path/to/weights").fit(X_train, y_train)
+reg = TabPOINTRegressor().fit(X_train, y_train)
 y_hat = reg.predict(X_test)
 ```
 
 `X` is a pandas DataFrame or a NumPy array. Numeric, boolean, text and categorical columns and missing values are accepted as they are;
-no imputation, scaling or encoding is needed; an infinite value counts as missing. The weights can also be named by the environment
-variable `TABPOINT_CHECKPOINT`.
+no imputation, scaling or encoding is needed; an infinite value counts as missing. `checkpoint="path/to/weights"` (a folder with
+`config.json` and `model.safetensors`, or a Hugging Face repository `"account/name@revision"`) or the environment variable
+`TABPOINT_CHECKPOINT` names other weights.
 
 ## What a prediction does
 
@@ -68,8 +70,10 @@ tabpoint.set_speed_options(compile=True, flash_attention_from=2048)
 ```
 
 `compile` runs the network's round through `torch.compile` on tables of at least 150,000 cells; `flash_attention_from` uses
-FlashAttention-4 (`pip install --pre flash-attn-4`, optional) for attention calls of at least that many rows. Both leave the
-computation the same up to half-precision rounding. The reported results were produced with both options on.
+FlashAttention-4 (`pip install --pre flash-attn-4`, or the package's `fast` extra) for attention calls of at least that many rows.
+Both act on a GPU and leave the computation the same up to half-precision rounding. The reported results and timings were produced
+with both options on. Without FlashAttention-4 the library keeps PyTorch's own attention kernel, which is slower on long tables.
+`tabpoint.speed_status()` returns which path a process runs, for example `{"compile": "on", "flash_attention": "not installed"}`.
 
 ## Devices
 
