@@ -62,6 +62,16 @@ views and 10 rounds, so that the cross-validation fits of a benchmark stay withi
 with 4 views (12 rounds; large tables as in the default mode) and, with more than 10 classes, 2 views per sub-task of the output
 coding. Prediction time is proportional to views x rounds: the fast mode takes about half the default mode's time.
 
+## Large tables
+
+```python
+clf = TabPOINTClassifier(large_tables="full")
+```
+
+By default a large table is read with 4 views and 10 rounds, so that the cross-validation fits of a benchmark stay within its time
+limit. `large_tables="full"` reads a large table as every other table (the default mode: 8 views and 12 rounds). It is more
+accurate on large tables and takes 2.4 times the computation there. Use it when time allows.
+
 ## Speed options
 
 ```python

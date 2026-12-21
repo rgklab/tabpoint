@@ -25,17 +25,18 @@ from ._impl._runtime import SETTINGS
 #   fast mode:    4 views x 12 rounds; a LARGE table 4 views x 10 rounds; with more than 10 classes 2 views per sub-task of the output coding.
 # LARGE = at least 30,000 training rows and 1,000,000 cells (training rows, of which at most 100,000 are read at a time, x feature columns),
 # or at least 4,000,000 cells. The rule keeps the eight cross-validation fits of a large table within an hour on one GPU.
+# With large_tables="full" a large table is read as any other table: more accurate, and 2.4 times the computation.
 _LARGE_ROWS = 30_000
 _LARGE_CELLS = 1_000_000
 _HUGE_CELLS = 4_000_000
 _DEPTH = 48                # applications of the shared blocks = 12 rounds of 4
 
 
-def _reading(mode: str, rows: int, columns: int, classes: int) -> tuple[int, int]:
+def _reading(mode: str, rows: int, columns: int, classes: int, large_tables: str = "rule") -> tuple[int, int]:
     """(views, block applications) for a table of this size."""
     rows = min(rows, _PROTOCOL["cap"])
     cells = rows * columns
-    large = (rows >= _LARGE_ROWS and cells >= _LARGE_CELLS) or cells >= _HUGE_CELLS
+    large = large_tables == "rule" and ((rows >= _LARGE_ROWS and cells >= _LARGE_CELLS) or cells >= _HUGE_CELLS)
     if mode == "default":
         return (4, 40) if large else (8, _DEPTH)
     views, depth = (4, 40) if large else (4, _DEPTH)
@@ -207,16 +208,20 @@ class _TabPOINT(BaseEstimator):
     rule_rows: the number of training rows at which the size rules of the reading are evaluated; default: the rows given to `fit`. A harness
         that fits the model on folds of one table and then on the whole table passes the whole table's row count to every fit, so that the
         folds and the refit read the table in the same way. It changes nothing but which size rule applies.
+    large_tables: "rule" - a large table is read with 4 views and 10 rounds (see `mode`), which keeps its computation within the time
+        limits of benchmarks that fit a table eight times in an hour. "full" - a large table is read as every other table (the default
+        mode: 8 views and 12 rounds): more accurate on large tables, and 2.4 times the computation there. Use "full" when time allows.
     """
 
     def __init__(self, mode: str = "default", checkpoint: str | None = None, device: str | None = None, batch_rows: int = 16_000,
-                 column_subsets_below_rows: int = 0, rule_rows: int | None = None):
+                 column_subsets_below_rows: int = 0, rule_rows: int | None = None, large_tables: str = "rule"):
         self.mode = mode
         self.checkpoint = checkpoint
         self.device = device
         self.batch_rows = batch_rows
         self.column_subsets_below_rows = column_subsets_below_rows
         self.rule_rows = rule_rows
+        self.large_tables = large_tables
 
     def _checkpoint(self) -> str:
         return _weights_folder(self.checkpoint)
@@ -238,8 +243,10 @@ class _TabPOINT(BaseEstimator):
         query = _frame(X, list(self._context.columns))
         if self.mode not in ("default", "fast"):
             raise ValueError(f"mode must be 'default' or 'fast', got {self.mode!r}")
+        if self.large_tables not in ("rule", "full"):
+            raise ValueError(f"large_tables must be 'rule' or 'full', got {self.large_tables!r}")
         rows = int(self.rule_rows) if self.rule_rows else len(self._context)
-        views, depth = _reading(self.mode, rows, self.n_features_in_, n_out or 1)
+        views, depth = _reading(self.mode, rows, self.n_features_in_, n_out or 1, self.large_tables)
         views, depth = getattr(self, "_reading_override", None) or (views, depth)
         chunk = int(self.batch_rows)
         cells = int(SETTINGS.get("POINT_ONEPASS_CELLS", "0"))

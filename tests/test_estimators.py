@@ -26,7 +26,8 @@ def _table(rows=72, columns=6, seed=0):
 def test_parameters_and_clone():
     model = TabPOINTClassifier(checkpoint="somewhere", device="cpu", batch_rows=128, column_subsets_below_rows=50)
     assert clone(model).get_params() == model.get_params()
-    assert set(TabPOINTRegressor().get_params()) == {"mode", "checkpoint", "device", "batch_rows", "column_subsets_below_rows", "rule_rows"}
+    assert set(TabPOINTRegressor().get_params()) == {"mode", "checkpoint", "device", "batch_rows", "column_subsets_below_rows", "rule_rows",
+                                                     "large_tables"}
 
 
 def test_the_reading_rules():
@@ -43,6 +44,16 @@ def test_the_reading_rules():
     assert _reading("fast", 5_000, 40, 46) == (2, 48)              # more than 10 classes: 2 views per sub-task
     assert _reading("fast", 40_000, 25, 1) == (4, 40)              # large tables as in the default mode
     assert _reading("fast", 40_000, 25, 46) == (2, 40)
+    assert _reading("default", 40_000, 25, 1, "full") == (8, 48)   # large_tables="full": a large table is read as every other table
+    assert _reading("default", 29_999, 400, 2, "full") == (8, 48)
+    assert _reading("fast", 40_000, 25, 1, "full") == (4, 48)
+    assert _reading("default", 5_000, 40, 2, "full") == (8, 48)    # no change below the rule's sizes
+
+
+def test_an_unknown_large_table_setting_is_refused():
+    X, labels, _ = _table()
+    with pytest.raises(ValueError):
+        TabPOINTClassifier(large_tables="never", checkpoint="unused").fit(X[:30], labels[:30]).predict_proba(X[30:32])
 
 
 def test_the_size_rules_can_be_told_the_whole_table():
