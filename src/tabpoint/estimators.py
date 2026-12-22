@@ -53,16 +53,21 @@ _PROTOCOL = dict(cap=100_000, chunk=16_000, impute="none", drop_missing=1., serv
 _ASKED = {"flash_attention": False, "missing": ""}      # what set_speed_options was asked for, for speed_status
 
 
-def set_speed_options(compile: bool | None = None, flash_attention_from: int | None = None) -> None:
+def set_speed_options(compile: bool | None = None, flash_attention_from: int | None = None, fused_kernels: bool | None = None) -> None:
     """Execution options for a GPU; the computation stays the same up to half-precision rounding. Call before the first prediction of a process.
 
-    compile: torch.compile for the trunk's round on tables of at least 150,000 cells (pays off on large tables only).
+    compile: compiled execution of the trunk. With `fused_kernels` (the default) the trunk runs through fused Triton kernels on tables of
+        every size; without them, torch.compile runs the trunk's round on tables of at least 150,000 cells.
+    fused_kernels: False keeps torch.compile's round as the compiled path (the path of versions up to 0.2.1). Needs `triton`, as
+        torch.compile does; when a kernel fails on a machine the library warns once and continues on torch.compile's round.
     flash_attention_from: use FlashAttention-4 (package `flash_attn` with the `cute` backend, `pip install flash-attn-4==4.0.0b44`) for
         column-attention calls of at least this many query rows (the reported runs: 2048); 0 switches it off. When the package can not
         be imported the library warns and keeps PyTorch's own attention kernel; `speed_status` then says "not installed".
     """
     if compile is not None:
         SETTINGS["POINT_COMPILE"] = "1" if compile else ""
+    if fused_kernels is not None:
+        SETTINGS["POINT_FAST_TRITON"] = "1" if fused_kernels else "0"
     if flash_attention_from is not None:
         rows = int(flash_attention_from)
         _ASKED.update(flash_attention=rows > 0, missing="")
@@ -79,16 +84,19 @@ def set_speed_options(compile: bool | None = None, flash_attention_from: int | N
 
 
 def speed_status() -> dict[str, str]:
-    """What the two execution options do in this process: `{"compile": ..., "flash_attention": ...}`.
+    """What the execution options do in this process: `{"compile": ..., "flash_attention": ..., "fused_kernels": ...}`.
 
-    Each value is "off" (not switched on), "on", "not installed" (FlashAttention-4 was switched on and its package can not be imported
-    here) or "failed" (the option was switched on and stopped working on this machine during a prediction; the library warned once and
-    continued on the plain path). Both options act on a GPU only. A harness that reports timings can check this after `warm_up`.
+    Each value is "off" (not switched on), "on", "not installed" (the option was switched on and its package, FlashAttention-4 or triton,
+    can not be imported here) or "failed" (the option was switched on and stopped working on this machine during a prediction; the
+    library warned once and continued on the plain path). The options act on a GPU only. A harness that reports timings can check
+    this after `warm_up`.
     """
-    from ._impl import compiled, trunk
-    status = {"compile": "off", "flash_attention": "off"}
+    from ._impl import compiled, fast_kernels, trunk
+    status = {"compile": "off", "flash_attention": "off", "fused_kernels": "off"}
     if SETTINGS.get("POINT_COMPILE", "") == "1":
         status["compile"] = "failed" if compiled.STATE.get("disabled") else "on"
+        if SETTINGS.get("POINT_FAST_TRITON", "1") != "0":
+            status["fused_kernels"] = "not installed" if not fast_kernels.HAS_TRITON else ("failed" if compiled.STATE.get("triton_disabled") else "on")
     if _ASKED["flash_attention"]:
         status["flash_attention"] = "not installed" if _ASKED["missing"] else ("failed" if trunk._FA4.get("failed") else "on")
     return status
@@ -147,24 +155,28 @@ def load_weights(checkpoint: str | None = None, device: str | None = None) -> No
 
 
 def warm_up(checkpoint: str | None = None, device: str | None = None) -> None:
-    """Load the weights and, with `torch.compile` switched on, compile the network's round now instead of inside the first large prediction.
+    """Load the weights and, with the compile option switched on, compile the trunk's kernels now instead of inside the first prediction.
 
-    One cheap pass (2 views, 1 round) over a fixed synthetic table just above the compiled path's size. It reads no data of the caller, draws
-    no random numbers and leaves the random number generators as they were. Meant for a harness that warms a process up before it starts
-    timing; a table that needs another specialization of the compiled round still compiles it inside its own prediction."""
+    Cheap passes (2 views, 1 round) over fixed synthetic tables: one just above the compiled path's size and, with the fused kernels, one
+    with more than 32 columns (the second variant of the row-attention kernel). They read no data of the caller, draw no random numbers
+    and leave the random number generators as they were. Meant for a harness that warms a process up before it starts timing; a table
+    that needs another specialization still compiles it inside its own prediction."""
     load_weights(checkpoint, device)
     if SETTINGS.get("POINT_COMPILE", "") != "1" or _device(device).startswith("cpu"):
         return
-    rows, columns, context = 5_600, 30, 4_800                      # 168,000 cells: the compiled path starts at 150,000
-    grid = np.arange(rows * columns, dtype=np.float64).reshape(rows, columns)
-    table = np.sin(0.37 * grid) + 0.01 * (grid % 7)                # fixed values, no random numbers
-    labels = np.arange(rows) % 2
+    shapes = [(5_600, 30, 4_800)]                                  # 168,000 cells: torch.compile's round starts at 150,000
+    if speed_status()["fused_kernels"] == "on":
+        shapes.append((1_200, 40, 1_000))
     numpy_state, python_state = np.random.get_state(), random.getstate()
     try:
         with torch.random.fork_rng(devices=range(torch.cuda.device_count())):
-            model = TabPOINTClassifier(checkpoint=checkpoint, device=device)
-            model._reading_override = (2, 4)
-            model.fit(table[:context], labels[:context]).predict_proba(table[context:])
+            for rows, columns, context in shapes:
+                grid = np.arange(rows * columns, dtype=np.float64).reshape(rows, columns)
+                table = np.sin(0.37 * grid) + 0.01 * (grid % 7)    # fixed values, no random numbers
+                labels = np.arange(rows) % 2
+                model = TabPOINTClassifier(checkpoint=checkpoint, device=device)
+                model._reading_override = (2, 4)
+                model.fit(table[:context], labels[:context]).predict_proba(table[context:])
     finally:
         np.random.set_state(numpy_state)
         random.setstate(python_state)

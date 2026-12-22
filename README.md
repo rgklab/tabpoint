@@ -83,11 +83,14 @@ import tabpoint
 tabpoint.set_speed_options(compile=True, flash_attention_from=2048)
 ```
 
-`compile` runs the network's round through `torch.compile` on tables of at least 150,000 cells; `flash_attention_from` uses
-FlashAttention-4 (`pip install flash-attn-4==4.0.0b44`, the tested release, or the package's `fast` extra) for attention calls of at least that many rows.
-Both act on a GPU and leave the computation the same up to half-precision rounding. The reported results and timings were produced
-with both options on. Without FlashAttention-4 the library keeps PyTorch's own attention kernel, which is slower on long tables.
-`tabpoint.speed_status()` returns which path a process runs, for example `{"compile": "on", "flash_attention": "not installed"}`.
+`compile` runs the trunk through fused Triton kernels on tables of every size (`fused_kernels=False` runs the network's round through
+`torch.compile` on tables of at least 150,000 cells instead); `flash_attention_from` uses FlashAttention-4
+(`pip install flash-attn-4==4.0.0b44`, the tested release, or the package's `fast` extra) for attention calls of at least that many rows.
+The options act on a GPU and leave the computation the same up to half-precision rounding. The reported results were produced with
+`compile` and FlashAttention-4 on the `torch.compile` path; the fused kernels are faster (on an H100, a full MulTaBench run takes 0.71
+of the time, and tables above 3,000,000 cells about half) and need less memory on a small card. Without FlashAttention-4 the library
+keeps PyTorch's own attention kernel, which is slower on long tables. `tabpoint.speed_status()` returns which path a process runs, for
+example `{"compile": "on", "flash_attention": "not installed", "fused_kernels": "on"}`.
 
 ## Devices
 

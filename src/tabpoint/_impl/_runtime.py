@@ -1,7 +1,7 @@
 """Fixed settings of the released prediction protocol, and the package's logger.
 
 The internal modules read their options from SETTINGS (never from the process environment), so a prediction does not depend on the
-caller's shell. The values below are the protocol the reported numbers were produced with; `tabpoint.set_speed_options` changes the two
+caller's shell. The values below are the protocol the reported numbers were produced with; `tabpoint.set_speed_options` changes the
 execution options, which leave the computation the same up to half-precision rounding.
 """
 import logging
@@ -19,6 +19,7 @@ SETTINGS = {
     "POINT_SELECT": "none",              # no step selects anything on rows held out of the training rows
     "POINT_COMPILE": "",                 # speed option: torch.compile for the trunk's round (off)
     "POINT_FA4_TOKENS": "0",             # speed option: FlashAttention-4 for long column-attention calls (off)
+    "POINT_FAST_TRITON": "1",            # with the compile option on: the trunk runs through fused Triton kernels ("0": torch.compile's round)
 }
 
 

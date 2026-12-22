@@ -109,7 +109,8 @@ def test_speed_status_names_the_path(monkeypatch):
     monkeypatch.setitem(estimators.SETTINGS, "POINT_FA4_TOKENS", "0")
     monkeypatch.setitem(estimators._ASKED, "flash_attention", False)
     monkeypatch.setitem(estimators._ASKED, "missing", "")
-    assert tabpoint.speed_status() == {"compile": "off", "flash_attention": "off"}
+    monkeypatch.setitem(estimators.SETTINGS, "POINT_FAST_TRITON", "1")
+    assert tabpoint.speed_status() == {"compile": "off", "flash_attention": "off", "fused_kernels": "off"}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         tabpoint.set_speed_options(compile=True, flash_attention_from=2048)
@@ -120,6 +121,38 @@ def test_speed_status_names_the_path(monkeypatch):
         assert any("FlashAttention-4 is not available" in str(w.message) for w in caught)
     else:
         assert status["flash_attention"] in ("on", "not installed")
+    assert status["fused_kernels"] == ("on" if importlib.util.find_spec("triton") is not None else "not installed")
+    tabpoint.set_speed_options(fused_kernels=False)
+    assert tabpoint.speed_status()["fused_kernels"] == "off"
+
+
+@needs_weights
+def test_the_fused_kernels_run_the_trunk_and_agree_with_the_plain_path(monkeypatch):
+    """On a GPU with triton: with the compile option the trunk runs through the fused kernels, and the predictions agree with the
+    uncompiled path up to half-precision rounding; the same row gets the same prediction alone and inside a batch."""
+    import torch
+
+    import tabpoint
+    import tabpoint.estimators as estimators
+    from tabpoint._impl import compiled, protocol
+
+    pytest.importorskip("triton")
+    if not torch.cuda.is_available():
+        pytest.skip("needs a GPU")
+    X, labels, _ = _table()
+    for key in ("POINT_COMPILE", "POINT_FAST_TRITON"):
+        monkeypatch.setitem(estimators.SETTINGS, key, estimators.SETTINGS.get(key, ""))
+    protocol._MODEL.clear()
+    tabpoint.set_speed_options(compile=False)
+    plain = TabPOINTClassifier().fit(X[:60], labels[:60]).predict_proba(X[60:])
+    protocol._MODEL.clear()
+    tabpoint.set_speed_options(compile=True, fused_kernels=True)
+    model = TabPOINTClassifier().fit(X[:60], labels[:60])
+    fused = model.predict_proba(X[60:])
+    assert compiled.STATE["fast_triton"] > 0 and tabpoint.speed_status()["fused_kernels"] == "on"
+    np.testing.assert_allclose(fused, plain, rtol=0, atol=2e-2)
+    np.testing.assert_allclose(model.predict_proba(X[60:61]), fused[:1], rtol=0, atol=1e-4)
+    protocol._MODEL.clear()                                                      # the next test loads the network with its own options
 
 
 def test_one_class_and_zero_rows_need_no_model():
