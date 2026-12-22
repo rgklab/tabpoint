@@ -11,7 +11,7 @@ a prediction of the package is the prediction of the reported protocol.
 
 ```bash
 pip install git+https://github.com/rgklab/tabpoint
-pip install --pre flash-attn-4        # faster attention on long tables, see "Speed options"
+pip install flash-attn-4==4.0.0b44   # faster attention on long tables, see "Speed options"
 ```
 
 Python 3.10 or newer and PyTorch 2.10 or newer; a CUDA GPU for all but small tables. The weights are downloaded from the Hugging Face
@@ -84,7 +84,7 @@ tabpoint.set_speed_options(compile=True, flash_attention_from=2048)
 ```
 
 `compile` runs the network's round through `torch.compile` on tables of at least 150,000 cells; `flash_attention_from` uses
-FlashAttention-4 (`pip install --pre flash-attn-4`, or the package's `fast` extra) for attention calls of at least that many rows.
+FlashAttention-4 (`pip install flash-attn-4==4.0.0b44`, the tested release, or the package's `fast` extra) for attention calls of at least that many rows.
 Both act on a GPU and leave the computation the same up to half-precision rounding. The reported results and timings were produced
 with both options on. Without FlashAttention-4 the library keeps PyTorch's own attention kernel, which is slower on long tables.
 `tabpoint.speed_status()` returns which path a process runs, for example `{"compile": "on", "flash_attention": "not installed"}`.

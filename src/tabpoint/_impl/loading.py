@@ -15,6 +15,11 @@ def load_model(checkpoint, weights='ema', device='cuda'):
     if card.get('model_type') != 'tabpoint':
         raise ValueError(f'{checkpoint}: not a TabPOINT weights folder')
     config = dict(card['model'])
-    model = build(config.pop('arm'), config)
+    import torch
+    # building the network seeds torch's generators for its (overwritten) initial weights: the caller's generators stay as they were
+    # (the GPU generators too when CUDA is in use; a CPU load does not start CUDA for it)
+    on_gpu = torch.cuda.is_available() and (torch.cuda.is_initialized() or str(device).startswith('cuda'))
+    with torch.random.fork_rng(devices=range(torch.cuda.device_count()) if on_gpu else []):
+        model = build(config.pop('arm'), config)
     model.load_state_dict(load_file(str(folder / 'model.safetensors')), strict=True)
     return (model.to(device).eval(), dict(arm=card['model']['arm'], step=card.get('label') or None))

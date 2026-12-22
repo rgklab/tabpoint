@@ -34,7 +34,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # FlashAttention-4 (a pre-release) for long attention calls on a GPU: the reported timings use it, see "Speed options" in the README.
-fast = ["flash-attn-4>=4.0.0b43"]
+fast = ["flash-attn-4==4.0.0b44"]
 dev = ["pytest"]
 
 [project.urls]

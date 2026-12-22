@@ -334,11 +334,17 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
                     sx, qx = (np.array(sx, np.float64), np.array(qx, np.float64))
                     here = mask if pick is None else mask[pick]
                     for c in np.flatnonzero(here):
-                        values = np.unique(np.concatenate([sx[np.isfinite(sx[:, c]), c], qx[np.isfinite(qx[:, c]), c]]))
+                        # the codes of the WHOLE context column (it holds every code a row to predict can carry): a row subset of the
+                        # context plus the rows of one batch would make the order depend on which rows are predicted together
+                        column = c if pick is None else pick[c]
+                        values = np.unique(support[np.isfinite(support[:, column]), column])
+                        if not len(values):
+                            continue
                         moved = np.random.default_rng([53, *seed, view, int(c)]).permutation(len(values)).astype(np.float64)
                         for part in (sx, qx):
                             ok = np.isfinite(part[:, c])
-                            part[ok, c] = moved[np.searchsorted(values, part[ok, c])]
+                            at = np.minimum(np.searchsorted(values, part[ok, c]), len(values) - 1)
+                            part[ok, c] = np.where(values[at] == part[ok, c], moved[at], np.nan)      # a code the context lacks: missing
                     sx, qx = (sx.astype(support.dtype), qx.astype(support.dtype))
                 es.FEATURE_TYPES['mask'] = mask if pick is None else mask[pick]
                 es.VIEW.update(transform=es.VIEW_TRANSFORMS[view % len(es.VIEW_TRANSFORMS)] if recipe == 'transforms' else 'identity', signs=None if view == 0 else signs if pick is None else signs[pick])

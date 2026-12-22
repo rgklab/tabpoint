@@ -15,6 +15,9 @@ from tabpoint.estimators import _frame, _weights_folder
 needs_weights = pytest.mark.skipif(not os.environ.get("TABPOINT_CHECKPOINT"), reason="set TABPOINT_CHECKPOINT to the weights")
 
 
+RARE_ROW = 0          # the training row with the rare category in the row-subset test: outside the subsets the second view reads
+
+
 def _table(rows=72, columns=6, seed=0):
     rng = np.random.default_rng(seed)
     X = rng.normal(size=(rows, columns))
@@ -145,6 +148,45 @@ def test_classification_is_inductive_and_pickles():
     np.testing.assert_allclose(alone, proba[:3], rtol=0, atol=1e-4)
     np.testing.assert_allclose(model.predict_proba(X[60:][::-1])[::-1], proba, rtol=0, atol=1e-4)
     np.testing.assert_array_equal(pickle.loads(pickle.dumps(model)).predict_proba(X[60:]), proba)
+
+
+@needs_weights
+def test_a_context_read_in_row_subsets_stays_inductive(monkeypatch):
+    """A context above the cell limit is read in row subsets, and a rare category is missing from some of them: the order of a
+    categorical column's codes must not depend on which rows are predicted together."""
+    import pandas as pd
+
+    from tabpoint import estimators
+
+    rng = np.random.default_rng(1)
+    numbers = rng.normal(size=(640, 3))
+    kinds = np.array(["a", "b", "c", "d"], dtype=object)[rng.integers(0, 4, 640)]
+    kinds[RARE_ROW] = "rare"                                                     # one training row carries it
+    labels = (numbers[:, 0] + 1.5 * (kinds == "a") - 1.5 * (kinds == "d") > 0).astype(int)
+    kinds[600] = "rare"                                                          # and one row to predict
+    frame = pd.DataFrame({"x0": numbers[:, 0], "x1": numbers[:, 1], "x2": numbers[:, 2], "kind": pd.Categorical(kinds)})
+    monkeypatch.setitem(estimators._PROTOCOL, "cells", 1200)                     # 600 x 4 cells: row subsets of 300
+    model = TabPOINTClassifier(device="cpu").fit(frame.iloc[:600], labels[:600])
+    model._reading_override = (2, 4)
+    together = model.predict_proba(frame.iloc[600:])
+    without_the_rare_row = model.predict_proba(frame.iloc[601:])
+    np.testing.assert_allclose(without_the_rare_row, together[1:], rtol=0, atol=1e-4)
+
+
+@needs_weights
+def test_loading_the_weights_leaves_the_generators_as_they_were():
+    import torch
+
+    import tabpoint
+    from tabpoint._impl import protocol
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    protocol._MODEL.clear()                                                      # the next load builds the network
+    torch.manual_seed(1234)
+    expected = torch.rand(3), torch.rand(3, device=device)
+    torch.manual_seed(1234)
+    tabpoint.load_weights(device=device)
+    assert torch.equal(torch.rand(3), expected[0]) and torch.equal(torch.rand(3, device=device), expected[1])
 
 
 @needs_weights

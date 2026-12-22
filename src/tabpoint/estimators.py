@@ -57,7 +57,7 @@ def set_speed_options(compile: bool | None = None, flash_attention_from: int | N
     """Execution options for a GPU; the computation stays the same up to half-precision rounding. Call before the first prediction of a process.
 
     compile: torch.compile for the trunk's round on tables of at least 150,000 cells (pays off on large tables only).
-    flash_attention_from: use FlashAttention-4 (package `flash_attn` with the `cute` backend, `pip install --pre flash-attn-4`) for
+    flash_attention_from: use FlashAttention-4 (package `flash_attn` with the `cute` backend, `pip install flash-attn-4==4.0.0b44`) for
         column-attention calls of at least this many query rows (the reported runs: 2048); 0 switches it off. When the package can not
         be imported the library warns and keeps PyTorch's own attention kernel; `speed_status` then says "not installed".
     """
@@ -71,7 +71,7 @@ def set_speed_options(compile: bool | None = None, flash_attention_from: int | N
                 from flash_attn.cute import flash_attn_func  # noqa: F401
             except Exception as error:      # not installed, or an older flash_attn without this backend
                 warnings.warn(f"tabpoint: FlashAttention-4 is not available here ({type(error).__name__}); long attention calls keep PyTorch's "
-                              "own kernel (same results up to rounding, slower on long tables). Install it with: pip install --pre flash-attn-4",
+                              "own kernel (same results up to rounding, slower on long tables). Install it with: pip install flash-attn-4==4.0.0b44",
                               RuntimeWarning, stacklevel=2)
                 _ASKED["missing"] = type(error).__name__
                 rows = 0
