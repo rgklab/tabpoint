@@ -72,6 +72,21 @@ By default a large table is read with 4 views and 10 rounds, so that the cross-v
 limit. `large_tables="full"` reads a large table as every other table (the default mode: 8 views and 12 rounds). It is more
 accurate on large tables and takes 2.4 times the computation there. Use it when time allows.
 
+## Predictive distribution
+
+```python
+reg = TabPOINTRegressor().fit(X_train, y_train)
+q = reg.predict_quantiles(X_test, quantiles=[0.05, 0.5, 0.95])     # one row per test row, one column per level
+```
+
+The point prediction of a row is a weighted mean of the training targets, and the same weights give a distribution over these targets.
+`predict_quantiles` returns the quantiles of that distribution; nothing is trained for it. Its shape and its width are chosen once per
+fitted table on held-out training rows: every training row is read once from the other four fifths, and the candidate with the lowest
+CRPS there is kept. The first call therefore takes about six times a prediction, and later calls on the same fit reuse the choice. No
+target of a row to predict is used, and a row's quantiles do not depend on the other rows. Without `quantiles` the function returns the
+999 levels 0.001, 0.002, ... 0.999. It handles tables of up to 10,000 training rows. The point predictions are not changed by it:
+`predict` still selects nothing on held-out rows.
+
 ## Speed options
 
 ```python

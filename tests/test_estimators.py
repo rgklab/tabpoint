@@ -158,3 +158,32 @@ def test_regression_and_mixed_columns():
                           "missing": np.where(rows % 5 == 0, np.nan, X[:, 2])})
     proba = TabPOINTClassifier().fit(frame.iloc[:60], labels[:60]).predict_proba(frame.iloc[60:])
     assert proba.shape == (12, 3) and np.isfinite(proba).all()
+
+
+def test_quantiles_need_no_model_for_zero_rows_and_check_the_width():
+    X, _, y = _table()
+    model = TabPOINTRegressor(checkpoint="somewhere", device="cpu").fit(X, y)
+    assert model.predict_quantiles(X[:0]).shape == (0, 999)
+    assert model.predict_quantiles(X[:0], quantiles=[0.1, 0.9]).shape == (0, 2)
+    with pytest.raises(ValueError, match="feature columns"):
+        model.predict_quantiles(X[:3, :4])
+
+
+@needs_weights
+def test_predictive_quantiles():
+    X, _, y = _table(rows=96)
+    model = TabPOINTRegressor(device="cpu").fit(X[:72], y[:72])
+    q = model.predict_quantiles(X[72:])
+    assert q.shape == (24, 999) and np.isfinite(q).all()
+    assert (np.diff(q, axis=1) >= 0).all()                                   # quantiles do not cross
+    assert q.min() >= y[:72].min() - 3 * y[:72].std() and q.max() <= y[:72].max() + 3 * y[:72].std()
+    three = model.predict_quantiles(X[72:], quantiles=[0.05, 0.5, 0.95])
+    assert three.shape == (24, 3) and (three[:, 0] <= three[:, 1]).all() and (three[:, 1] <= three[:, 2]).all()
+    assert np.allclose(three[:, 1], q[:, 499])                               # level 0.5 is the 500th of the 999 levels
+    assert np.corrcoef(three[:, 1], model.predict(X[72:]))[0, 1] > 0.9       # the median follows the point prediction
+    alone = model.predict_quantiles(X[72:73], quantiles=[0.05, 0.5, 0.95])   # a row alone gets the same quantiles
+    assert np.allclose(alone, three[:1], rtol=1e-3, atol=1e-3 * y[:72].std())
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        model.predict_quantiles(X[72:], quantiles=[0.0, 0.5])
+    refit = model.fit(X[:60], y[:60])                                        # a new fit drops the held-out part of the old table
+    assert "_calibration" not in refit.__dict__

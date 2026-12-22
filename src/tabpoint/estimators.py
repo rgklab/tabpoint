@@ -301,6 +301,7 @@ class TabPOINTRegressor(RegressorMixin, _TabPOINT):
             raise ValueError("the regression targets must be finite")
         self._store(X, y)
         self._targets = y
+        self.__dict__.pop("_calibration", None)      # the held-out part of predict_quantiles belongs to the fitted table
         return self
 
     def predict(self, X) -> np.ndarray:
@@ -308,3 +309,23 @@ class TabPOINTRegressor(RegressorMixin, _TabPOINT):
         if len(X) == 0:
             return np.zeros(0)
         return self._run(X, "regression", None).reshape(-1)
+
+    def predict_quantiles(self, X, quantiles=None) -> np.ndarray:
+        """Quantiles of a predictive distribution for every row: an array (rows, levels). `quantiles` None gives the 999 levels
+        0.001, 0.002, ... 0.999; otherwise the levels asked for (strictly between 0 and 1).
+
+        The distribution needs no training: the point prediction of a row is a weighted mean of the training targets, and the same
+        weights give a distribution over these targets. Its shape and its width are chosen once per fitted table on held-out training
+        rows (five more reads of the training rows, so the first call takes about six times a prediction); no target of a row to
+        predict is used, and a row's quantiles do not depend on the other rows. For tables of up to 10,000 training rows."""
+        from ._impl import distribution
+        check_is_fitted(self, "_context")
+        levels = distribution.LEVELS if quantiles is None else np.asarray(quantiles, np.float64).reshape(-1)
+        if len(X) == 0:
+            return np.zeros((0, len(levels)))
+        if np.shape(X)[1] != self.n_features_in_:
+            raise ValueError(f"{np.shape(X)[1]} feature columns, fitted with {self.n_features_in_}")
+        query = _frame(X, list(self._context.columns))
+        if "_calibration" not in self.__dict__:
+            self._calibration = distribution.calibrate(self, self._context, self._targets)
+        return distribution.quantiles(self, self._context, self._targets, query, self._calibration, quantiles)
