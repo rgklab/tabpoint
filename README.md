@@ -50,27 +50,16 @@ The protocol is fixed; it is the one behind the reported results, and it has no 
 - Nothing is selected on rows held out of the training rows, and no test row influences another test row's prediction: the same row
   gets the same prediction alone, in any batch and in any order.
 
-## Fast mode
-
-```python
-clf = TabPOINTClassifier(mode="fast")
-```
-
-The same weights with half the test-time views. The default mode averages 8 views of a table and runs 12 rounds of the network; a
-large table (at least 30,000 training rows and 1,000,000 cells = training rows x columns, or at least 4,000,000 cells) is read with 4
-views and 10 rounds, so that the cross-validation fits of a benchmark stay within its time limit. The fast mode reads every table
-with 4 views (12 rounds; large tables as in the default mode) and, with more than 10 classes, 2 views per sub-task of the output
-coding. Prediction time is proportional to views x rounds: the fast mode takes about half the default mode's time.
-
 ## Large tables
 
 ```python
 clf = TabPOINTClassifier(large_tables="full")
 ```
 
-By default a large table is read with 4 views and 10 rounds, so that the cross-validation fits of a benchmark stay within its time
-limit. `large_tables="full"` reads a large table as every other table (the default mode: 8 views and 12 rounds). It is more
-accurate on large tables and takes 2.4 times the computation there. Use it when time allows.
+A table is read with 8 views and 12 rounds of the network. By default a large table (at least 30,000 training rows and 1,000,000
+cells = training rows x columns, or at least 4,000,000 cells) is read with 4 views and 10 rounds, so that the cross-validation fits
+of a benchmark stay within its time limit. `large_tables="full"` reads a large table as every other table (8 views and 12 rounds).
+It is more accurate on large tables and takes 2.4 times the computation there. Use it when time allows.
 
 ## Predictive distribution
 
