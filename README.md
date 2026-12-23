@@ -4,6 +4,8 @@ TabPOINT is a tabular foundation model for classification and regression. It is 
 training rows of a table as its context and predicts the other rows in forward passes; nothing is trained per table. One set of weights
 serves classification and regression.
 
+Authors: Qiuhao Zeng, Jerry Huang, Ethan Choi and Rahul G. Krishnan (RGK Lab, University of Toronto).
+
 This package holds the inference code and scikit-learn estimators. It is extracted from the code that produced the reported results:
 a prediction of the package is the prediction of the reported protocol.
 
