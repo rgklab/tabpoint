@@ -223,10 +223,18 @@ class _TabPOINT(BaseEstimator):
     large_tables: "rule" - a large table is read with 4 views and 10 rounds (see `mode`), which keeps its computation within the time
         limits of benchmarks that fit a table eight times in an hour. "full" - a large table is read as every other table (the default
         mode: 8 views and 12 rounds): more accurate on large tables, and 2.4 times the computation there. Use "full" when time allows.
+    more_rows: False - a table that one pass can not hold is read 4,000,000 cells at a time, so a pass of a table with 500 columns
+        reads 8,000 training rows. True - such a table is read with more rows per pass, by the size of the table alone (`rule_rows`):
+        up to 500,000 training rows 16,000,000 cells per pass, in those passes whose view applies the identity or the power transform
+        (4 of the 8 passes of large_tables="full"; 2 of the 4 of a large table under "rule"); longer tables 8,000,000 cells per pass in
+        4 passes where a pass then reads at least 1.5 times the rows, and those read in column subsets stay as they are. A table that
+        one pass holds, or a pass that is already near the cap of 100,000 rows, is not changed. More accurate on tables with many
+        columns and many rows; a pass of 16,000,000 cells needs up to 72 GB on the GPU and, with many rows to predict, up to twice the
+        time. Use it together with large_tables="full" when time and memory allow.
     """
 
     def __init__(self, mode: str = "default", checkpoint: str | None = None, device: str | None = None, batch_rows: int = 16_000,
-                 column_subsets_below_rows: int = 0, rule_rows: int | None = None, large_tables: str = "rule"):
+                 column_subsets_below_rows: int = 0, rule_rows: int | None = None, large_tables: str = "rule", more_rows: bool = False):
         self.mode = mode
         self.checkpoint = checkpoint
         self.device = device
@@ -234,6 +242,7 @@ class _TabPOINT(BaseEstimator):
         self.column_subsets_below_rows = column_subsets_below_rows
         self.rule_rows = rule_rows
         self.large_tables = large_tables
+        self.more_rows = more_rows
 
     def _checkpoint(self) -> str:
         return _weights_folder(self.checkpoint)
@@ -268,7 +277,7 @@ class _TabPOINT(BaseEstimator):
             try:
                 while True:      # when a forward does not fit the GPU: first fewer cells per forward (down to 4,000,000), then fewer rows to predict; the context is never reduced
                     try:
-                        options = dict(_PROTOCOL, chunk=chunk, views=views, onepass=cells)
+                        options = dict(_PROTOCOL, chunk=chunk, views=views, onepass=cells, more_rows=int(bool(self.more_rows)), rule_rows=rows)
                         return np.asarray(protocol.diffusion_predict(self._checkpoint(), self._context, self._targets, query, task, n_out=n_out, **options))
                     except torch.OutOfMemoryError:
                         if chunk <= 250 and cells <= 4_000_000:

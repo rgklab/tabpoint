@@ -138,6 +138,10 @@ def relevance(x, target, classification, categorical=None, bins=16, rows=20000, 
         out[j] = mi - (int((px > 0).sum()) - 1) * (int((pt > 0).sum()) - 1) / (2.0 * n)
     return out
 
+MORE_ROWS_TABLE = 500000         # more_rows: tables of at most this many training rows read 16,000,000 cells per pass
+MORE_ROWS_CELLS = 16000000
+MORE_ROWS_CELLS_LONG = 8000000   # longer tables
+
 @torch.no_grad()
 def diffusion_predict(checkpoint_path, train, y, query, task, **options):
     if len(query) == 1:
@@ -146,7 +150,7 @@ def diffusion_predict(checkpoint_path, train, y, query, task, **options):
         return np.asarray(_diffusion_predict_rows(checkpoint_path, train, y, both, task, **options))[:1]
     return _diffusion_predict_rows(checkpoint_path, train, y, query, task, **options)
 
-def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=None, cap=60000, chunk=1000, impute='none', drop_missing=1.0, serving='default', keep_empty=0, columns=0, bags=0, cells=0, cell_bags=1, views=1, dup=0.0, recipe='none', counts=50, select=0, onepass=0, _local=True, _rotate=None, _shard=0):
+def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=None, cap=60000, chunk=1000, impute='none', drop_missing=1.0, serving='default', keep_empty=0, columns=0, bags=0, cells=0, cell_bags=1, views=1, dup=0.0, recipe='none', counts=50, select=0, onepass=0, more_rows=0, rule_rows=0, _local=True, _rotate=None, _shard=0):
     from . import predict as es
     from . import readout as _readout
     from . import features as _features
@@ -155,11 +159,11 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
     es.ONEPASS['cells'] = int(onepass) or int(SETTINGS.get('POINT_ONEPASS_CELLS', '0'))
     if _local and SETTINGS.get('POINT_LOCAL', '') and (len(train) > cap):
         from . import long_tables as _long_tables
-        return _long_tables.local_predict(lambda tr, target, qu: diffusion_predict(checkpoint_path, tr, target, qu, task, n_out=n_out, cap=cap, chunk=chunk, impute=impute, drop_missing=drop_missing, serving=serving, keep_empty=keep_empty, columns=columns, bags=bags, cells=cells, cell_bags=cell_bags, views=views, dup=dup, recipe=recipe, counts=counts, select=select, onepass=onepass, _local=False), train, y, query, task, cap, lambda tr, qu: _features.features(_plain(tr), _plain(qu)), relevance)
+        return _long_tables.local_predict(lambda tr, target, qu: diffusion_predict(checkpoint_path, tr, target, qu, task, n_out=n_out, cap=cap, chunk=chunk, impute=impute, drop_missing=drop_missing, serving=serving, keep_empty=keep_empty, columns=columns, bags=bags, cells=cells, cell_bags=cell_bags, views=views, dup=dup, recipe=recipe, counts=counts, select=select, onepass=onepass, more_rows=more_rows, rule_rows=rule_rows, _local=False), train, y, query, task, cap, lambda tr, qu: _features.features(_plain(tr), _plain(qu)), relevance)
     rotate_rows = int(SETTINGS.get('POINT_ROTATE_ROWS', '0'))
     if _rotate is None and rotate_rows > cap and (len(train) > cap):
         from . import long_tables as _long_tables
-        same = dict(n_out=n_out, chunk=chunk, impute=impute, drop_missing=drop_missing, serving=serving, keep_empty=keep_empty, columns=columns, bags=bags, cells=cells, cell_bags=cell_bags, views=views, dup=dup, recipe=recipe, counts=counts, select=select, onepass=onepass, _local=False)
+        same = dict(n_out=n_out, chunk=chunk, impute=impute, drop_missing=drop_missing, serving=serving, keep_empty=keep_empty, columns=columns, bags=bags, cells=cells, cell_bags=cell_bags, views=views, dup=dup, recipe=recipe, counts=counts, select=select, onepass=onepass, more_rows=more_rows, rule_rows=rule_rows, _local=False)
         try:
             return diffusion_predict(checkpoint_path, train, y, query, task, cap=cap, _rotate='probe', **same)
         except _long_tables.RotateTable:
@@ -299,28 +303,53 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
         if _rotate == 'on':
             column_rule = False
         width = columns if column_rule else support.shape[1]
+        # more_rows (version 0.4.0): a table that one pass can not hold is read with more rows per pass. The rule looks at the size of
+        # the table alone. `budget`, `n_bags`, `n_cell_bags` are the cell budget and the subset counts of this call; without the
+        # option, and whenever a pass already reads the whole context or a whole shard, they are the released ones.
+        budget, n_bags, n_cell_bags, kept = (cells, bags, cell_bags, None)
+        if more_rows and cells > 0:
+            most = min(len(support), _shard) if _rotate == 'on' and _shard else len(support)      # the rows a pass can read at all
+
+            def reads(c):
+                return min(most, max(256, c // width))
+            if reads(MORE_ROWS_CELLS) > reads(cells):
+                if (int(rule_rows) or len(support)) <= MORE_ROWS_TABLE:
+                    # up to 500,000 training rows: 16,000,000 cells per pass, and of the released passes those whose view applies the
+                    # identity or the power transform (4 of 8)
+                    budget = MORE_ROWS_CELLS
+                    kept = {'identity', 'power'}
+                elif not column_rule and 2 * reads(MORE_ROWS_CELLS_LONG) >= 3 * reads(cells):
+                    # longer tables: 8,000,000 cells per pass and 4 passes, which keeps the time of the released reading. Only where a
+                    # pass then reads at least 1.5 times the rows: a pass that is already near the 100,000-row cap stays as it is
+                    budget, n_bags, n_cell_bags, n_views = (MORE_ROWS_CELLS_LONG, 4, 4, min(n_views, 4))
         subsets = [None]
         shards = None
         if _rotate == 'on':
             from . import long_tables as _long_tables
-            shards = _long_tables.Shards(len(support), width, cells, size=_shard, merge='rotate')
+            shards = _long_tables.Shards(len(support), width, budget, size=_shard, merge='rotate')
             shards = shards if shards.active() else None
         elif SETTINGS.get('POINT_SHARD_ROWS', '') and (not column_rule):
             from . import long_tables as _long_tables
-            shards = _long_tables.Shards(len(support), width, cells)
+            shards = _long_tables.Shards(len(support), width, budget)
             shards = shards if shards.active() else None
-        if shards is None and cells > 0 and (support.shape[0] * width > cells):
-            part = max(256, cells // width)
-            count = max(1, bags if column_rule else cell_bags)
+        if shards is None and budget > 0 and (support.shape[0] * width > budget):
+            part = max(256, budget // width)
+            count = max(1, n_bags if column_rule else n_cell_bags)
             order = np.random.default_rng(47).permutation(len(support))
             subsets = [np.sort(order[b * part:(b + 1) * part] if (b + 1) * part <= len(order) else np.random.default_rng(47 + b).choice(len(support), min(part, len(support)), replace=False)) for b in range(count)]
-        passes = max(n_views, len(subsets), bags if column_rule else 1)
+        passes = max(n_views, len(subsets), n_bags if column_rule else 1)
         if passes > 1 or column_rule:
             _log(f'[tabpoint] {passes} passes: {n_views} views' + (f', column rule {columns} of {support.shape[1]}' if column_rule else '') + (f', {len(subsets)} row subset(s) of {len(subsets[0])}' if subsets[0] is not None else ''))
+        if budget != cells:
+            read = len(shards.parts[0]) if shards is not None else len(subsets[0]) if subsets[0] is not None else len(support)
+            run = sum(1 for i in range(passes) if kept is None or recipe != 'transforms' or es.VIEW_TRANSFORMS[i % n_views % len(es.VIEW_TRANSFORMS)] in kept)
+            _log(f'[tabpoint] more rows per pass: {read:,} rows a pass, {budget:,} cells per pass (released reading: {cells:,} cells); {run} of the {passes} passes are run')
         outs = []
         try:
             for i in range(passes):
                 view = i % n_views
+                if kept is not None and recipe == 'transforms' and es.VIEW_TRANSFORMS[view % len(es.VIEW_TRANSFORMS)] not in kept:
+                    continue      # more_rows: a pass keeps what its index gives it (view, column subset, row subset or shard)
                 pick = np.sort(np.random.default_rng(43 + i).choice(support.shape[1], columns, replace=False)) if column_rule else None
                 part_rows = subsets[i % len(subsets)]
                 sx, tg, qx = (support, target, q)

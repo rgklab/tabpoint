@@ -63,6 +63,22 @@ cells = training rows x columns, or at least 4,000,000 cells) is read with 4 vie
 of a benchmark stay within its time limit. `large_tables="full"` reads a large table as every other table (8 views and 12 rounds).
 It is more accurate on large tables and takes 2.4 times the computation there. Use it when time allows.
 
+```python
+clf = TabPOINTClassifier(large_tables="full", more_rows=True)
+```
+
+A pass over the table reads at most 4,000,000 cells of the training rows, so a pass over a table with 500 columns reads 8,000 rows.
+`more_rows=True` reads more rows per pass when one pass can not hold the table. The rule looks at the size of the table alone:
+
+- up to 500,000 training rows: 16,000,000 cells per pass, in the passes whose view applies the identity or the power transform
+  (4 of the 8 passes of `large_tables="full"`);
+- more than 500,000 training rows: 8,000,000 cells per pass in 4 passes, where a pass then reads at least 1.5 times the rows; tables
+  read in column subsets stay as they are;
+- a table that one pass holds, and a pass that is already near the cap of 100,000 rows, are not changed.
+
+It is more accurate on tables with many columns and many rows. A pass of 16,000,000 cells needs up to 72 GB of GPU memory, and with
+many rows to predict the prediction takes up to twice the time. Use it when time and memory allow.
+
 ## Predictive distribution
 
 ```python

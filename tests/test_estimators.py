@@ -30,7 +30,7 @@ def test_parameters_and_clone():
     model = TabPOINTClassifier(checkpoint="somewhere", device="cpu", batch_rows=128, column_subsets_below_rows=50)
     assert clone(model).get_params() == model.get_params()
     assert set(TabPOINTRegressor().get_params()) == {"mode", "checkpoint", "device", "batch_rows", "column_subsets_below_rows", "rule_rows",
-                                                     "large_tables"}
+                                                     "large_tables", "more_rows"}
 
 
 def test_the_reading_rules():
@@ -262,3 +262,92 @@ def test_predictive_quantiles():
         model.predict_quantiles(X[72:], quantiles=[0.0, 0.5])
     refit = model.fit(X[:60], y[:60])                                        # a new fit drops the held-out part of the old table
     assert "_calibration" not in refit.__dict__
+
+
+def test_more_rows_is_a_parameter_and_off_by_default():
+    assert TabPOINTClassifier().more_rows is False
+    assert TabPOINTRegressor(more_rows=True).get_params()["more_rows"] is True
+
+
+def _transforms_of_the_forwards(monkeypatch):
+    """Records the numerical transform of the view of every forward pass."""
+    from tabpoint._impl import predict
+
+    seen = []
+    forward = predict.label_attention
+
+    def spy(*args, **kwargs):
+        seen.append(predict.VIEW["transform"])
+        return forward(*args, **kwargs)
+
+    monkeypatch.setattr(predict, "label_attention", spy)
+    return seen
+
+
+@needs_weights
+def test_more_rows_reads_more_rows_in_the_identity_and_power_passes(monkeypatch):
+    """A table above the cell budget of a pass: with more_rows a pass reads four times the cells, in the 4 of the 8 passes whose view
+    applies the identity or the power transform; without it, and on a table that a pass holds, nothing changes."""
+    from tabpoint import estimators
+    from tabpoint._impl import protocol
+
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(660, 4))
+    y = 2.0 * X[:, 0] - X[:, 1] + 0.1 * rng.normal(size=660)
+    monkeypatch.setitem(estimators._PROTOCOL, "cells", 1200)                     # 600 x 4 cells: a pass reads 300 of the 600 rows
+    monkeypatch.setattr(protocol, "MORE_ROWS_CELLS", 4800)                       # with more rows: all 600
+    monkeypatch.setattr(protocol, "MORE_ROWS_CELLS_LONG", 2400)
+    seen = _transforms_of_the_forwards(monkeypatch)
+
+    released = TabPOINTRegressor(device="cpu").fit(X[:600], y[:600])
+    released._reading_override = (8, 4)
+    before = released.predict(X[600:])
+    assert sorted(set(seen)) == ["identity", "power", "rank", "robust"] and len(seen) == 8
+
+    del seen[:]
+    more = TabPOINTRegressor(device="cpu", more_rows=True).fit(X[:600], y[:600])
+    more._reading_override = (8, 4)
+    after = more.predict(X[600:])
+    assert seen == ["identity", "power", "identity", "power"]                   # passes 0, 1, 4, 5 of the eight
+    assert np.isfinite(after).all() and not np.allclose(after, before)
+
+    del seen[:]
+    small = TabPOINTRegressor(device="cpu", more_rows=True).fit(X[:250], y[:250])     # 1,000 cells: a pass holds the table
+    small._reading_override = (8, 4)
+    plain = TabPOINTRegressor(device="cpu").fit(X[:250], y[:250])
+    plain._reading_override = (8, 4)
+    np.testing.assert_array_equal(small.predict(X[600:]), plain.predict(X[600:]))
+    assert len(seen) == 16
+
+
+@needs_weights
+def test_more_rows_on_a_long_table_reads_four_passes_of_twice_the_cells(monkeypatch):
+    """Above the row bound of the rule a pass reads twice the cells, in 4 passes with the four transforms once."""
+    from tabpoint import estimators
+    from tabpoint._impl import protocol
+
+    rng = np.random.default_rng(3)
+    X = rng.normal(size=(660, 4))
+    labels = (X[:, 0] + X[:, 1] > 0).astype(int)
+    monkeypatch.setitem(estimators._PROTOCOL, "cells", 1200)
+    monkeypatch.setattr(protocol, "MORE_ROWS_CELLS", 4800)
+    monkeypatch.setattr(protocol, "MORE_ROWS_CELLS_LONG", 2400)
+    monkeypatch.setattr(protocol, "MORE_ROWS_TABLE", 500)                        # the table of 600 rows is "long"
+    seen = _transforms_of_the_forwards(monkeypatch)
+    model = TabPOINTClassifier(device="cpu", more_rows=True).fit(X[:600], labels[:600])
+    model._reading_override = (8, 4)
+    p = model.predict_proba(X[600:])
+    assert seen == ["identity", "power", "robust", "rank"]
+    np.testing.assert_allclose(p.sum(1), 1.0, atol=1e-6)
+    del seen[:]
+    monkeypatch.setattr(protocol, "MORE_ROWS_CELLS_LONG", 1600)                  # 400 rows per pass: under 1.5 times the 300
+    near_the_cap = TabPOINTClassifier(device="cpu", more_rows=True).fit(X[:600], labels[:600])
+    near_the_cap._reading_override = (8, 4)
+    near_the_cap.predict_proba(X[600:])
+    assert len(seen) == 8                                                        # the released reading
+    monkeypatch.setattr(protocol, "MORE_ROWS_CELLS_LONG", 2400)
+    del seen[:]
+    whole = TabPOINTClassifier(device="cpu", more_rows=True, rule_rows=400).fit(X[:600], labels[:600])     # told a table below the bound
+    whole._reading_override = (8, 4)
+    whole.predict_proba(X[600:])
+    assert seen == ["identity", "power", "identity", "power"]
