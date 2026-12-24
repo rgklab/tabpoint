@@ -231,10 +231,16 @@ class _TabPOINT(BaseEstimator):
         one pass holds, or a pass that is already near the cap of 100,000 rows, is not changed. More accurate on tables with many
         columns and many rows; a pass of 16,000,000 cells needs up to 72 GB on the GPU and, with many rows to predict, up to twice the
         time. Use it together with large_tables="full" when time and memory allow.
+    random_state: 0 - the random draws of the reported results (the default; every release before 0.4.1 computes exactly this).
+        An integer N > 0 gives another set of draws for the same reading: N is mixed into the seed of every random generator of the
+        predictor - the sign flips, class orders and category orders of the views after the first, the row and column subsets of tables
+        that are read in parts, and the code book of tables with more than 10 classes. The weights and the reading do not change, so
+        runs with different N show the spread of a result over the predictor's own randomness (a benchmark's "seeds").
     """
 
     def __init__(self, mode: str = "default", checkpoint: str | None = None, device: str | None = None, batch_rows: int = 16_000,
-                 column_subsets_below_rows: int = 0, rule_rows: int | None = None, large_tables: str = "rule", more_rows: bool = False):
+                 column_subsets_below_rows: int = 0, rule_rows: int | None = None, large_tables: str = "rule", more_rows: bool = False,
+                 random_state: int = 0):
         self.mode = mode
         self.checkpoint = checkpoint
         self.device = device
@@ -243,6 +249,13 @@ class _TabPOINT(BaseEstimator):
         self.rule_rows = rule_rows
         self.large_tables = large_tables
         self.more_rows = more_rows
+        self.random_state = random_state
+
+    def _state(self) -> int:
+        state = 0 if self.random_state is None else self.random_state
+        if isinstance(state, bool) or not isinstance(state, (int, np.integer)) or state < 0:
+            raise ValueError(f"random_state must be a non-negative integer, got {self.random_state!r}")
+        return int(state)
 
     def _checkpoint(self) -> str:
         return _weights_folder(self.checkpoint)
@@ -266,12 +279,14 @@ class _TabPOINT(BaseEstimator):
             raise ValueError(f"mode must be 'default' or 'fast', got {self.mode!r}")
         if self.large_tables not in ("rule", "full"):
             raise ValueError(f"large_tables must be 'rule' or 'full', got {self.large_tables!r}")
+        state = self._state()
         rows = int(self.rule_rows) if self.rule_rows else len(self._context)
         views, depth = _reading(self.mode, rows, self.n_features_in_, n_out or 1, self.large_tables)
         views, depth = getattr(self, "_reading_override", None) or (views, depth)
         chunk = int(self.batch_rows)
         cells = int(SETTINGS.get("POINT_ONEPASS_CELLS", "0"))
-        with _settings(POINT_COLUMN_ROWS=int(self.column_subsets_below_rows), TABPOINT_DEVICE=_device(self.device), POINT_VIEWS_REG=views):
+        with _settings(POINT_COLUMN_ROWS=int(self.column_subsets_below_rows), TABPOINT_DEVICE=_device(self.device), POINT_VIEWS_REG=views,
+                       POINT_SEED=int(state)):
             model = protocol._load(self._checkpoint())
             model.eval_depth = depth
             try:
@@ -339,6 +354,10 @@ class TabPOINTRegressor(RegressorMixin, _TabPOINT):
         weights give a distribution over these targets. Its shape and its width are chosen once per fitted table on held-out training
         rows (five more reads of the training rows, so the first call takes about six times a prediction); no target of a row to
         predict is used, and a row's quantiles do not depend on the other rows. For tables of up to 10,000 training rows."""
+        with _settings(POINT_SEED=self._state()):
+            return self._predict_quantiles(X, quantiles)
+
+    def _predict_quantiles(self, X, quantiles):
         from ._impl import distribution
         check_is_fitted(self, "_context")
         levels = distribution.LEVELS if quantiles is None else np.asarray(quantiles, np.float64).reshape(-1)

@@ -1,5 +1,5 @@
 # Generated from the evaluation code that produced the reported results; do not edit by hand.
-from ._runtime import SETTINGS, _log
+from ._runtime import SETTINGS, _log, seeded
 import warnings
 import numpy as np
 import torch
@@ -119,7 +119,7 @@ def candidates(attention, sx, sy, qx, families, stream=None):
     return {k: np.concatenate(v) for k, v in out.items()}
 
 def folds(n):
-    order = np.random.default_rng(SEED).permutation(n)
+    order = np.random.default_rng(seeded(SEED)).permutation(n)
     return [np.sort(f) for f in (np.array_split(order, 5) if n <= FOLD_ROWS else [order[:n // 10]])]
 
 def choose(held_out, allowed, margin=MARGIN):

@@ -52,6 +52,26 @@ The protocol is fixed; it is the one behind the reported results, and it has no 
 - Nothing is selected on rows held out of the training rows, and no test row influences another test row's prediction: the same row
   gets the same prediction alone, in any batch and in any order.
 
+## Seeds
+
+The random draws of a prediction are fixed, so two runs give the same result. `random_state=N` gives another set of draws for the same
+reading; the default 0 is the set of the reported results.
+
+```python
+clf = TabPOINTClassifier(large_tables="full", random_state=3)
+```
+
+Every draw comes from a NumPy generator with a fixed seed sequence:
+
+- the views after the first: `[43, rows, columns, view]` for the sign flips of the numeric columns, `[47, rows, columns, view]` for the
+  order of the classes and `[53, rows, columns, view, column]` for the order of a categorical column's codes, where `rows` and `columns`
+  are those of the training table; the first view reads the table as it is;
+- more than 10 classes: the code book is the best of 50 random books from the generator with seed `43`;
+- tables read in parts: seeds `43`, `43 + i` and `47`, `47 + i` for the column and row subsets.
+
+With `random_state=N > 0` the two numbers `1000003` and `N` are appended to each of these seed sequences. The weights and the reading
+stay the same, so runs with different `N` show the spread of a result over the predictor's own randomness (the seeds of a benchmark).
+
 ## Large tables
 
 ```python

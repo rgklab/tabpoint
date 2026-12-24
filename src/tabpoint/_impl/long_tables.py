@@ -1,5 +1,5 @@
 # Generated from the evaluation code that produced the reported results; do not edit by hand.
-from ._runtime import SETTINGS, _log
+from ._runtime import SETTINGS, _log, seeded
 import os
 import numpy as np
 import torch
@@ -57,7 +57,7 @@ class Shards:
             size = self.size if cells <= 0 else min(self.size, max(256, cells // max(1, width)))
             if rows > size:
                 count = -(-rows // size)
-                order = np.random.default_rng(47).permutation(rows)
+                order = np.random.default_rng(seeded(47)).permutation(rows)
                 self.parts = [np.sort(part) for part in np.array_split(order, count)]
                 if self.merge != 'rotate':
                     install()
@@ -95,7 +95,7 @@ class Shards:
         return (stack * (weights[..., None] if stack.ndim == 3 else weights)).sum(0)
 
 def _kmeans(x, groups, seed=43, rounds=25):
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(seeded(seed))
     centres = x[rng.choice(len(x), groups, replace=False)].copy()
     for _ in range(rounds):
         d = (x * x).sum(1, keepdims=True) - 2 * x @ centres.T + (centres * centres).sum(1)
@@ -119,7 +119,7 @@ def local_predict(call, train, y, query, task, cap, features, relevance):
     weight = np.sqrt(np.clip(score, 0, None) / score.max()) if np.isfinite(score).all() and score.max() > 0 else np.ones(x.shape[1])
     x = np.clip(np.nan_to_num((x - mean) / std), -5, 5) * weight
     z = np.clip(np.nan_to_num((z - mean) / std), -5, 5) * weight
-    sample = z if len(z) <= 50000 else z[np.random.default_rng(43).choice(len(z), 50000, replace=False)]
+    sample = z if len(z) <= 50000 else z[np.random.default_rng(seeded(43)).choice(len(z), 50000, replace=False)]
     groups = max(1, min(groups, len(sample)))
     centres = _kmeans(sample, groups)
     nearest = np.concatenate([((z[a:a + 100000] ** 2).sum(1, keepdims=True) - 2 * z[a:a + 100000] @ centres.T + (centres ** 2).sum(1)).argmin(1) for a in range(0, len(z), 100000)]) if len(z) else np.zeros(0, int)
@@ -135,7 +135,7 @@ def local_predict(call, train, y, query, task, cap, features, relevance):
         taken = np.zeros(len(x), bool)
         taken[near] = True
         rest = np.flatnonzero(~taken)
-        extra = np.random.default_rng([43, g]).choice(rest, min(cap - near_rows, len(rest)), replace=False)
+        extra = np.random.default_rng(seeded([43, g])).choice(rest, min(cap - near_rows, len(rest)), replace=False)
         rows = np.sort(np.concatenate([near, extra]))
         radius = float(np.sqrt(d[near].max())) if len(near) else 0.0
         inside = float((((z[members] - centres[g]) ** 2).sum(1) <= radius ** 2).mean())

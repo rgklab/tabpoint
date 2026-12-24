@@ -30,7 +30,7 @@ def test_parameters_and_clone():
     model = TabPOINTClassifier(checkpoint="somewhere", device="cpu", batch_rows=128, column_subsets_below_rows=50)
     assert clone(model).get_params() == model.get_params()
     assert set(TabPOINTRegressor().get_params()) == {"mode", "checkpoint", "device", "batch_rows", "column_subsets_below_rows", "rule_rows",
-                                                     "large_tables", "more_rows"}
+                                                     "large_tables", "more_rows", "random_state"}
 
 
 def test_the_reading_rules():
@@ -351,3 +351,52 @@ def test_more_rows_on_a_long_table_reads_four_passes_of_twice_the_cells(monkeypa
     whole._reading_override = (8, 4)
     whole.predict_proba(X[600:])
     assert seen == ["identity", "power", "identity", "power"]
+
+
+def test_the_seed_of_a_draw():
+    """random_state 0 leaves the seed of every generator as it is; N > 0 appends (1,000,003, N) to it."""
+    from tabpoint._impl import _runtime
+    from tabpoint.estimators import _settings
+
+    assert _runtime.seeded(43) == 43 and _runtime.seeded([43, 10, 5, 1]) == [43, 10, 5, 1]
+    with _settings(POINT_SEED=3):
+        assert _runtime.seeded(43) == [43, 1_000_003, 3]
+        assert _runtime.seeded([43, 10, 5, 1]) == [43, 10, 5, 1, 1_000_003, 3]
+        assert _runtime.seeded(np.int64(47) + 2) == [49, 1_000_003, 3]
+    assert _runtime.seeded(43) == 43
+
+
+def test_the_code_book_follows_the_seed():
+    from tabpoint._impl import protocol
+    from tabpoint.estimators import _settings
+
+    plain = protocol.ecoc_codebook(25)
+    assert (protocol.ecoc_codebook(25) == plain).all()
+    with _settings(POINT_SEED=1):
+        other = protocol.ecoc_codebook(25)
+        assert (protocol.ecoc_codebook(25) == other).all()
+    assert other.shape == plain.shape and (other != plain).any()
+    assert (protocol.ecoc_codebook(25) == plain).all()
+
+
+def test_a_wrong_random_state_is_refused():
+    X, labels, _ = _table()
+    for bad in (-1, 1.5, "7", True):
+        with pytest.raises(ValueError):
+            TabPOINTClassifier(random_state=bad, checkpoint="unused").fit(X[:30], labels[:30]).predict_proba(X[30:32])
+
+
+@needs_weights
+def test_random_state_changes_the_draws_and_nothing_else():
+    """random_state 0 is the default reading bit for bit; another state repeats itself, differs from state 0 and stays close to it."""
+    X, labels, y = _table(rows=120)
+    base = TabPOINTClassifier().fit(X[:90], labels[:90]).predict_proba(X[90:])
+    np.testing.assert_array_equal(TabPOINTClassifier(random_state=0).fit(X[:90], labels[:90]).predict_proba(X[90:]), base)
+    one = TabPOINTClassifier(random_state=1).fit(X[:90], labels[:90]).predict_proba(X[90:])
+    np.testing.assert_array_equal(TabPOINTClassifier(random_state=1).fit(X[:90], labels[:90]).predict_proba(X[90:]), one)
+    assert not np.array_equal(one, base) and np.abs(one - base).max() < 0.25
+    assert (one.argmax(1) == base.argmax(1)).mean() > 0.9
+    mean = TabPOINTRegressor().fit(X[:90], y[:90]).predict(X[90:])
+    np.testing.assert_array_equal(TabPOINTRegressor(random_state=0).fit(X[:90], y[:90]).predict(X[90:]), mean)
+    other = TabPOINTRegressor(random_state=2).fit(X[:90], y[:90]).predict(X[90:])
+    assert not np.array_equal(other, mean) and np.corrcoef(other, mean)[0, 1] > 0.98

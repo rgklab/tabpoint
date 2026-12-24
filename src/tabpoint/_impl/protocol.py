@@ -1,5 +1,5 @@
 # Generated from the evaluation code that produced the reported results; do not edit by hand.
-from ._runtime import SETTINGS, _log
+from ._runtime import SETTINGS, _log, seeded
 import math
 import os
 import numpy as np
@@ -40,7 +40,7 @@ def ecoc_codebook(k, capacity=10, seed=43, draws=50):
     if SETTINGS.get('POINT_ECOC_TASKS', '') == 'min':
         tasks = min(tasks, math.ceil(k / rest) + 1)
     _log(f"[tabpoint] {k} classes: {tasks} code sub-tasks (POINT_ECOC_TASKS={SETTINGS.get('POINT_ECOC_TASKS', '') or 'unset'})")
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(seeded(seed))
     best, best_score = (None, None)
     upper = np.triu_indices(k, 1)
     for _ in range(draws if k <= 200 else 1):
@@ -88,7 +88,7 @@ def impute_missing(support, query, flags=False, floor=0.01):
 def relevance(x, target, classification, categorical=None, bins=16, rows=20000, seed=43):
     x, target = (np.asarray(x, np.float64), np.asarray(target))
     if len(x) > rows:
-        keep = np.sort(np.random.default_rng(seed).choice(len(x), rows, replace=False))
+        keep = np.sort(np.random.default_rng(seeded(seed)).choice(len(x), rows, replace=False))
         x, target = (x[keep], target[keep])
     n = len(x)
     if classification:
@@ -109,7 +109,7 @@ def relevance(x, target, classification, categorical=None, bins=16, rows=20000, 
             code[~missing] = np.searchsorted(unique, values)
             kx = len(unique)
         elif categorical is not None and categorical[j]:
-            half = np.random.default_rng(seed + 1 + j).random(n) < 0.5
+            half = np.random.default_rng(seeded(seed + 1 + j)).random(n) < 0.5
             place = np.searchsorted(unique, values)
             index = np.full(n, -1, np.int64)
             index[~missing] = place
@@ -171,7 +171,7 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
             return diffusion_predict(checkpoint_path, train, y, query, task, cap=rotate_rows, _rotate='on', _shard=cap, **same)
     rows = np.arange(len(train))
     if len(rows) > cap:
-        rows = np.sort(np.random.default_rng(43).choice(rows, cap, replace=False))
+        rows = np.sort(np.random.default_rng(seeded(43)).choice(rows, cap, replace=False))
     support, q = _features.features(_plain(train.iloc[rows]), _plain(query))
     if drop_missing < 1.0:
         keep = np.isnan(np.asarray(support, np.float64)).mean(0) <= drop_missing
@@ -179,11 +179,11 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
             _log(f'[tabpoint] {int((~keep).sum())} of {len(keep)} feature columns have more than {drop_missing:.0%} of their context cells missing: left out')
             if keep_empty > 0:
                 empty = np.flatnonzero(~keep)
-                keep[np.random.default_rng(43).choice(empty, min(keep_empty, len(empty)), replace=False)] = True
+                keep[np.random.default_rng(seeded(43)).choice(empty, min(keep_empty, len(empty)), replace=False)] = True
                 _log(f'[tabpoint] diagnostic: {min(keep_empty, len(empty))} of those columns kept: {int(keep.sum())} columns')
             support, q = (np.asarray(support)[:, keep], np.asarray(q)[:, keep])
     if columns > 0 and bags <= 0 and (np.asarray(support).shape[1] > columns):
-        pick = np.sort(np.random.default_rng(43).choice(np.asarray(support).shape[1], columns, replace=False))
+        pick = np.sort(np.random.default_rng(seeded(43)).choice(np.asarray(support).shape[1], columns, replace=False))
         _log(f'[tabpoint] diagnostic: {columns} random columns of {np.asarray(support).shape[1]}')
         support, q = (np.asarray(support)[:, pick], np.asarray(q)[:, pick])
     if impute != 'none':
@@ -282,10 +282,10 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
     def one_view(predict, sx, target, qx, view, classification):
         if view == 0:
             return np.asarray(predict(sx, target, qx), np.float64)
-        signs = np.random.default_rng([43, *seed, view]).choice(np.array([-1.0, 1.0], np.float32), sx.shape[1]).astype(sx.dtype)
+        signs = np.random.default_rng(seeded([43, *seed, view])).choice(np.array([-1.0, 1.0], np.float32), sx.shape[1]).astype(sx.dtype)
         a, b = (sx * signs, qx * signs)
         if classification:
-            order = np.random.default_rng([47, *seed, view]).permutation(classes)
+            order = np.random.default_rng(seeded([47, *seed, view])).permutation(classes)
             p = np.clip(np.asarray(predict(a, order[np.asarray(target)], b), np.float64)[:, order], 1e-12, None)
             return p / p.sum(-1, keepdims=True)
         flip = -1.0 if view % 2 else 1.0
@@ -335,8 +335,8 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
         if shards is None and budget > 0 and (support.shape[0] * width > budget):
             part = max(256, budget // width)
             count = max(1, n_bags if column_rule else n_cell_bags)
-            order = np.random.default_rng(47).permutation(len(support))
-            subsets = [np.sort(order[b * part:(b + 1) * part] if (b + 1) * part <= len(order) else np.random.default_rng(47 + b).choice(len(support), min(part, len(support)), replace=False)) for b in range(count)]
+            order = np.random.default_rng(seeded(47)).permutation(len(support))
+            subsets = [np.sort(order[b * part:(b + 1) * part] if (b + 1) * part <= len(order) else np.random.default_rng(seeded(47 + b)).choice(len(support), min(part, len(support)), replace=False)) for b in range(count)]
         passes = max(n_views, len(subsets), n_bags if column_rule else 1)
         if passes > 1 or column_rule:
             _log(f'[tabpoint] {passes} passes: {n_views} views' + (f', column rule {columns} of {support.shape[1]}' if column_rule else '') + (f', {len(subsets)} row subset(s) of {len(subsets[0])}' if subsets[0] is not None else ''))
@@ -350,14 +350,14 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
                 view = i % n_views
                 if kept is not None and recipe == 'transforms' and es.VIEW_TRANSFORMS[view % len(es.VIEW_TRANSFORMS)] not in kept:
                     continue      # more_rows: a pass keeps what its index gives it (view, column subset, row subset or shard)
-                pick = np.sort(np.random.default_rng(43 + i).choice(support.shape[1], columns, replace=False)) if column_rule else None
+                pick = np.sort(np.random.default_rng(seeded(43 + i)).choice(support.shape[1], columns, replace=False)) if column_rule else None
                 part_rows = subsets[i % len(subsets)]
                 sx, tg, qx = (support, target, q)
                 if part_rows is not None:
                     sx, tg = (sx[part_rows], tg[part_rows])
                 if pick is not None:
                     sx, qx = (sx[:, pick], qx[:, pick])
-                signs = np.random.default_rng([43, *seed, view]).choice(np.array([-1.0, 1.0]), support.shape[1])
+                signs = np.random.default_rng(seeded([43, *seed, view])).choice(np.array([-1.0, 1.0]), support.shape[1])
                 signs[noflip] = 1.0
                 if fourier and cat_perm and (view > 0) and (mask is not None) and mask.any():
                     sx, qx = (np.array(sx, np.float64), np.array(qx, np.float64))
@@ -369,7 +369,7 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
                         values = np.unique(support[np.isfinite(support[:, column]), column])
                         if not len(values):
                             continue
-                        moved = np.random.default_rng([53, *seed, view, int(c)]).permutation(len(values)).astype(np.float64)
+                        moved = np.random.default_rng(seeded([53, *seed, view, int(c)])).permutation(len(values)).astype(np.float64)
                         for part in (sx, qx):
                             ok = np.isfinite(part[:, c])
                             at = np.minimum(np.searchsorted(values, part[ok, c]), len(values) - 1)
@@ -378,7 +378,7 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
                 es.FEATURE_TYPES['mask'] = mask if pick is None else mask[pick]
                 es.VIEW.update(transform=es.VIEW_TRANSFORMS[view % len(es.VIEW_TRANSFORMS)] if recipe == 'transforms' else 'identity', signs=None if view == 0 else signs if pick is None else signs[pick])
                 if classification:
-                    order_c = np.arange(classes) if view == 0 else np.random.default_rng([47, *seed, view]).permutation(classes)
+                    order_c = np.arange(classes) if view == 0 else np.random.default_rng(seeded([47, *seed, view])).permutation(classes)
                     if shards is not None:
                         p = shards.read(lambda part: np.asarray(predict(sx[part], order_c[tg[part]], qx), np.float64)[:, order_c], len(qx), view, True)
                     else:
@@ -419,9 +419,9 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
             _log(f'[tabpoint] column rule: {bags} subsets of {columns} columns of {support.shape[1]}' + (f', {keep} of {len(support)} rows each' if keep < len(support) else ''))
             total = 0.0
             for b in range(bags):
-                pick = np.sort(np.random.default_rng(43 + b).choice(support.shape[1], columns, replace=False))
+                pick = np.sort(np.random.default_rng(seeded(43 + b)).choice(support.shape[1], columns, replace=False))
                 if keep < len(support):
-                    rows_b = np.sort(np.random.default_rng(47 + b).choice(len(support), keep, replace=False))
+                    rows_b = np.sort(np.random.default_rng(seeded(47 + b)).choice(len(support), keep, replace=False))
                     total = total + np.asarray(predict(support[rows_b][:, pick], np.asarray(target)[rows_b], q[:, pick]), np.float64)
                 else:
                     total = total + np.asarray(predict(support[:, pick], target, q[:, pick]), np.float64)
@@ -430,9 +430,9 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
         if cells > 0 and support.shape[0] * support.shape[1] > cells:
             part = max(256, cells // support.shape[1])
             count = max(1, cell_bags)
-            order = np.random.default_rng(47).permutation(len(support))
+            order = np.random.default_rng(seeded(47)).permutation(len(support))
             _log(f'[tabpoint] context {support.shape[0]} x {support.shape[1]} = {support.shape[0] * support.shape[1]:,} cells above {cells:,}: {count} subset(s) of {part} rows')
-            subsets = [np.sort(order[b * part:(b + 1) * part] if (b + 1) * part <= len(order) else np.random.default_rng(47 + b).choice(len(support), min(part, len(support)), replace=False)) for b in range(count)]
+            subsets = [np.sort(order[b * part:(b + 1) * part] if (b + 1) * part <= len(order) else np.random.default_rng(seeded(47 + b)).choice(len(support), min(part, len(support)), replace=False)) for b in range(count)]
         if len(subsets) > 1 or views > 1:
             passes = max(max(1, views), len(subsets))
             if views > 1:

@@ -20,8 +20,20 @@ SETTINGS = {
     "POINT_COMPILE": "",                 # speed option: torch.compile for the trunk's round (off)
     "POINT_FA4_TOKENS": "0",             # speed option: FlashAttention-4 for long column-attention calls (off)
     "POINT_FAST_TRITON": "1",            # with the compile option on: the trunk runs through fused Triton kernels ("0": torch.compile's round)
+    "POINT_SEED": "0",                   # the estimator's random_state; 0 = the draws of the reported results
 }
 
 
 def _log(message=""):
     _logger.debug("%s", message)
+
+
+def seeded(base):
+    """The seed of one random draw of the predictor. With random_state 0 it is `base` itself, so every draw is the one of the reported
+    results. With random_state N > 0 the two numbers 1,000,003 and N are appended to the seed sequence of the generator, so that every
+    draw changes with N: the sign flips, the class orders and the category orders of the views after the first, the row and column
+    subsets of tables that are read in parts, and the code book of tables with more than 10 classes."""
+    state = int(SETTINGS.get("POINT_SEED", "0") or 0)
+    if not state:
+        return base
+    return ([int(v) for v in base] if isinstance(base, (list, tuple)) else [int(base)]) + [1_000_003, state]

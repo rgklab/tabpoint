@@ -13,6 +13,7 @@ Choice: every training row is read once from the other four fifths of the traini
 on these held-out training rows is kept, and its width about the median is scaled by the factor (0.2 ... 2) with the lowest held-out
 CRPS. No target of a row to predict is used, and a row's quantiles do not depend on the other rows to predict.
 """
+from ._runtime import seeded
 import numpy as np
 import torch
 
@@ -140,7 +141,7 @@ def calibrate(estimator, context, y):
     # the main read's column rule decides how the held-out reads go (four fifths of a wide table can fall below the rule's line)
     _, _, widths = _read(estimator, context, y, context.iloc[:min(N, 2)])
     by_columns = context.shape[1] > 500 and all(w == 500 for w in widths)
-    fold_of = np.random.default_rng(43).permutation(N) % FOLDS
+    fold_of = np.random.default_rng(seeded(43)).permutation(N) % FOLDS
     held_out, P_cv = np.empty(N), None
     for k in range(FOLDS):
         inside = fold_of == k
