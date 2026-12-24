@@ -72,6 +72,9 @@ Every draw comes from a NumPy generator with a fixed seed sequence:
 With `random_state=N > 0` the two numbers `1000003` and `N` are appended to each of these seed sequences. The weights and the reading
 stay the same, so runs with different `N` show the spread of a result over the predictor's own randomness (the seeds of a benchmark).
 
+[`examples/talent300.py`](examples/talent300.py) runs the 300 datasets of the TALENT benchmark with this argument, one run per seed
+(`python examples/talent300.py DATA_ROOT OUT_ROOT 0-14`), and writes the benchmark's metrics for every dataset and seed.
+
 ## Large tables
 
 ```python
