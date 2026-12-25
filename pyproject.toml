@@ -9,7 +9,7 @@ description = "TabPOINT: a tabular foundation model for classification and regre
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "PolyForm-Noncommercial-1.0.0" }
-authors = [{ name = "Qiuhao Zeng" }, { name = "Jerry Huang" }, { name = "Ethan Choi" }, { name = "Rahul G. Krishnan" }]
+authors = [{ name = "Qiuhao Zeng" }, { name = "Jerry Huang" }, { name = "Younwoo Choi" }, { name = "Rahul G. Krishnan" }]
 keywords = ["tabular", "foundation model", "in-context learning", "classification", "regression"]
 classifiers = [
     "Development Status :: 4 - Beta",
