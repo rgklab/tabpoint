@@ -38,6 +38,10 @@ no imputation, scaling or encoding is needed; an infinite value counts as missin
 `config.json` and `model.safetensors`, or a Hugging Face repository `"account/name@revision"`) or the environment variable
 `TABPOINT_CHECKPOINT` names other weights.
 
+From version 0.5.0 the package pins the final release weights. The benchmark entries submitted before 2026-12-28 used the revision
+`a1086a03f8cad284b420938a80de3176525696c0` of the same repository.
+`checkpoint="kingofabs/tabpoint@a1086a03f8cad284b420938a80de3176525696c0"` loads these weights in every version.
+
 ## What a prediction does
 
 The protocol is fixed; it is the one behind the reported results, and it has no tuning parameters.

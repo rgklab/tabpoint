@@ -102,9 +102,11 @@ def speed_status() -> dict[str, str]:
     return status
 
 
-# The released weights: "<account>/<repository>@<commit>" on the Hugging Face Hub (the checkpoint of the reported results; model.safetensors
-# has the SHA-256 781069da9f588ff996733d047fdc1b4927a69f4eaa57a57e7a2066b0fb59ef4c).
-DEFAULT_WEIGHTS: str | None = "kingofabs/tabpoint@a1086a03f8cad284b420938a80de3176525696c0"
+# The released weights: "<account>/<repository>@<commit>" on the Hugging Face Hub (the final release weights; model.safetensors has the
+# SHA-256 423837a45f862600c5cbc13cedd7c1719b6b1aaabf01c90f77a3030c82e6e5cd). The benchmark entries submitted before 2026-12-28 used the
+# revision a1086a03f8cad284b420938a80de3176525696c0 (SHA-256 781069da9f588ff996733d047fdc1b4927a69f4eaa57a57e7a2066b0fb59ef4c), which
+# `checkpoint="kingofabs/tabpoint@a1086a03f8cad284b420938a80de3176525696c0"` still loads.
+DEFAULT_WEIGHTS: str | None = "kingofabs/tabpoint@97c8abd80ea18dcf620a88a8ed96cd61d463cf42"
 _FOLDERS: dict[str, str] = {}
 
 
