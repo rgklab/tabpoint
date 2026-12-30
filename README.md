@@ -9,6 +9,29 @@ Authors: Qiuhao Zeng, Jerry Huang, Younwoo Choi and Rahul G. Krishnan (RGK Lab, 
 This package holds the inference code and scikit-learn estimators. It is extracted from the code that produced the reported results:
 a prediction of the package is the prediction of the reported protocol.
 
+## Leaderboards
+
+Standings on the public leaderboards that list TabPOINT, taken from the data that their maintainers publish (read on 2026-12-30).
+
+| Benchmark | Leaderboard | Standing |
+|---|---|---|
+| [TALENT](https://huggingface.co/spaces/LAMDA-Tabular/TALENT-leaderboard) (300 datasets) | all tasks | 1st of 55 |
+| | binary classification | 1st of 64 |
+| | multi-class classification | 1st of 64 |
+| | regression | 2nd of 58 |
+| [TabArena](https://tabarena.ai/) | models | 1st of 108 |
+| | models and systems | 1st of 123 |
+| [BeyondArena](https://tabarena.ai/) | models | 2nd of 43 |
+| [MulTaBench](https://huggingface.co/spaces/multabench/leaderboard) | all 27 leaderboards | 1st on each |
+| [RamanBench](https://huggingface.co/spaces/HTW-KI-Werkstatt/RamanBench) | models, all tasks | 1st of 86 |
+| | models, classification | 1st of 83 |
+| | models, regression | 5th of 78 |
+| [ScoringBench](https://scoringbench.com) | CRPS | 2nd of 73 |
+| | RMSE | 1st of 73 |
+
+These entries were submitted before 2026-12-28 (see "Use" for their weights). An update of the TabArena and BeyondArena entry with the
+final release weights is under review at https://github.com/autogluon/tabarena/pull/849.
+
 ## Install
 
 ```bash
