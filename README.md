@@ -65,6 +65,10 @@ From version 0.5.0 the package pins the final release weights. The benchmark ent
 `a1086a03f8cad284b420938a80de3176525696c0` of the same repository.
 `checkpoint="kingofabs/tabpoint@a1086a03f8cad284b420938a80de3176525696c0"` loads these weights in every version.
 
+Version 0.6.2 changes the reading of a table with far more columns than training rows, of a table with more than 2,000 columns that
+is read in column subsets, and of a sparse column in a table of the first kind or with fewer than 400 training rows. The list below
+has the rules. The weights are unchanged, and every other table is read as in version 0.5.0.
+
 ## What a prediction does
 
 The protocol is fixed; it is the one behind the reported results, and it has no tuning parameters.
@@ -72,9 +76,22 @@ The protocol is fixed; it is the one behind the reported results, and it has no 
 - Columns: numbers are standardized with the training rows' mean and deviation; every other column becomes the rank of its value among
   the training rows' values; missing values stay missing.
 - Views: 8 passes over the table, each with its own transform of the numeric columns (and, after the first, its own order of every
-  categorical column's codes); the predictions of the views are averaged.
+  categorical column's codes); the predictions of the views are averaged, for regression after a fifth of them, rounded down, is left
+  out at each end.
 - Classification with more than 10 classes: error-correcting output codes over 10-class reads.
-- Tables wider than 500 columns with more than 2,000,000 cells: 8 passes over random subsets of 500 columns.
+- Tables wider than 500 columns with more than 2,000,000 cells: 8 passes over random subsets of 500 columns. With more than 2,000
+  columns the subsets are blocks of one random order of the columns, and a table with more than 4,000 columns gets one pass per 500
+  columns, so that every column is read.
+- Tables wider than 500 columns with at least twenty times as many columns as training rows: passes over subsets of 500 columns,
+  whatever the size of the table. Half of the subsets are chosen on the training rows, by the F statistic of each column against the
+  target on its values and on its ranks, with a column that repeats an already chosen one held back. They differ from one another by
+  a small random perturbation of the score. The other half are blocks of a random order of the columns, as many as it takes to read
+  every column: 4 of each kind up to 2,000 columns, which makes the 8 passes of every other table, and one of each kind per 500
+  columns above.
+- The tables of the line above, and tables with fewer than 400 training rows: in the passes that read a column as it is or on a robust
+  scale, a column that holds its smallest value in at least 45% of the training rows, and whose range is at least eight times the median
+  distance from that value among the rows above it, is read on a logarithmic scale. In the passes on a robust scale, a column whose
+  interquartile range is zero is scaled by the range between its 10th and 90th percentiles.
 - More than 100,000 training rows: the views rotate over disjoint shards of the rows.
 - Nothing is selected on rows held out of the training rows, and no test row influences another test row's prediction: the same row
   gets the same prediction alone, in any batch and in any order.
@@ -94,7 +111,9 @@ Every draw comes from a NumPy generator with a fixed seed sequence:
   order of the classes and `[53, rows, columns, view, column]` for the order of a categorical column's codes, where `rows` and `columns`
   are those of the training table; the first view reads the table as it is;
 - more than 10 classes: the code book is the best of 50 random books from the generator with seed `43`;
-- tables read in parts: seeds `43`, `43 + i` and `47`, `47 + i` for the column and row subsets.
+- tables read in parts: seeds `43`, `43 + i` and `47`, `47 + i` for the column and row subsets, and for the column subsets of a
+  wide table that are chosen on the training rows, seed `47` for the rows of the redundancy statistic and `[143, rows, columns, i]` for
+  the perturbation of the score.
 
 With `random_state=N > 0` the two numbers `1000003` and `N` are appended to each of these seed sequences. The weights and the reading
 stay the same, so runs with different `N` show the spread of a result over the predictor's own randomness (the seeds of a benchmark).
@@ -124,6 +143,7 @@ A pass over the table reads at most 4,000,000 cells of the training rows, so a p
   (4 of the 8 passes of `large_tables="full"`);
 - more than 500,000 training rows: 8,000,000 cells per pass in 4 passes, where a pass then reads at least 1.5 times the rows; tables
   read in column subsets stay as they are;
+- a table read in blocks of its columns gets as many of these passes as it takes to read every column;
 - a table that one pass holds, and a pass that is already near the cap of 100,000 rows, are not changed.
 
 It is more accurate on tables with many columns and many rows. A pass of 16,000,000 cells needs up to 72 GB of GPU memory, and with

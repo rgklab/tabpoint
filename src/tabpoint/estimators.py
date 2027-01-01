@@ -217,8 +217,10 @@ class _TabPOINT(BaseEstimator):
     batch_rows: the least number of rows to predict per forward pass. A forward holds as many rows as fit 16,000,000 table cells next to
         the context, so that the context is computed once per view where the GPU allows; both numbers are reduced automatically when a
         forward does not fit the GPU. Predictions do not depend on them beyond half-precision rounding.
-    column_subsets_below_rows: a table wider than 500 columns is read in 8 subsets of 500 columns when it holds more than 2,000,000 cells;
-        with N > 0 here also when it has fewer than N training rows (a rule for very wide tables with a few dozen rows, e.g. spectra).
+    column_subsets_below_rows: a table wider than 500 columns is read in subsets of 500 columns when it holds more than 2,000,000 cells
+        or at least twenty times as many columns as training rows (see the README); with N > 0 here when it holds more than 2,000,000
+        cells or fewer than N training rows, and the table is then read as in version 0.5.0: 8 random subsets whatever its width, and
+        no reading of sparse columns (a rule for very wide tables with a few dozen rows, e.g. spectra).
     rule_rows: the number of training rows at which the size rules of the reading are evaluated; default: the rows given to `fit`. A harness
         that fits the model on folds of one table and then on the whole table passes the whole table's row count to every fit, so that the
         folds and the refit read the table in the same way. It changes nothing but which size rule applies.

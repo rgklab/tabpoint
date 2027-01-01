@@ -21,6 +21,11 @@ SETTINGS = {
     "POINT_FA4_TOKENS": "0",             # speed option: FlashAttention-4 for long column-attention calls (off)
     "POINT_FAST_TRITON": "1",            # with the compile option on: the trunk runs through fused Triton kernels ("0": torch.compile's round)
     "POINT_SEED": "0",                   # the estimator's random_state; 0 = the draws of the reported results
+    "POINT_COLUMN_RATIO": "20",          # tables wider than 500 columns with at least this many times as many columns as training rows:
+    "POINT_WIDE_MODE": "hyb_mrmr",       #   column subsets whatever the size, half of them chosen on the training rows, and
+    "POINT_SPARSE_ROBUST": "1",          #   a column that is mostly one value is read on a logarithmic scale, a column whose
+    #                                      interquartile range is zero is scaled by its 10th to 90th percentile range
+    "POINT_SPARSE_ROWS": "400",          # fewer training rows than this: the reading of sparse columns applies to every table
 }
 
 

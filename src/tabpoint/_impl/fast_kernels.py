@@ -296,9 +296,9 @@ if HAS_TRITON:
         BLOCK_R: tl.constexpr,
         HEAD_DIM: tl.constexpr,
     ):
-        # Deterministic 2-stage FP64 reduction: grid = (SPLIT_R, C_CHUNK * H_N), ZERO atomics!
-        sp = tl.program_id(0).to(tl.int64)
-        ch = tl.program_id(1).to(tl.int64)
+        # Deterministic 2-stage FP64 reduction: grid = (C_CHUNK * H_N, SPLIT_R), ZERO atomics (gridDim.x <= 2^31-1)!
+        ch = tl.program_id(0).to(tl.int64)
+        sp = tl.program_id(1).to(tl.int64)
         c_idx = ch // H_N
         h_idx = ch % H_N
         ctx64 = CTX_N.to(tl.int64)
@@ -515,7 +515,7 @@ def _run_col_attn(qkv_ctx: torch.Tensor, q_qry: torch.Tensor | None, ca, r_n: in
     if has_cap:
         split_r = min(16, max(1, (keys + 2047) // 2048))
         k_part = torch.empty((c_n * h_n, split_r, d_h), dtype=torch.float64, device=qkv_ctx.device)
-        _col_k_sum_part_kernel[(split_r, c_n * h_n)](
+        _col_k_sum_part_kernel[(c_n * h_n, split_r)](
             qkv_ctx, kw, k_part, keys, keys, h_n, split_r, EPS=eps, BLOCK_R=64, HEAD_DIM=d_h, num_warps=4,
         )
         k_mean = (k_part.sum(dim=1) / float(keys)).float().contiguous()

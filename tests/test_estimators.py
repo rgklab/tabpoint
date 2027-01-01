@@ -400,3 +400,120 @@ def test_random_state_changes_the_draws_and_nothing_else():
     np.testing.assert_array_equal(TabPOINTRegressor(random_state=0).fit(X[:90], y[:90]).predict(X[90:]), mean)
     other = TabPOINTRegressor(random_state=2).fit(X[:90], y[:90]).predict(X[90:])
     assert not np.array_equal(other, mean) and np.corrcoef(other, mean)[0, 1] > 0.98
+
+
+def test_chosen_column_subsets_recover_the_signal_and_spread_over_a_curve():
+    """The chosen column subsets recover the columns that carry the signal, hold back repeated copies of one of them, and spread over the columns of a curve."""
+    from tabpoint._impl import protocol
+
+    rng = np.random.default_rng(7)
+    n, c = 100, 1200
+    X = rng.normal(size=(n, c)).astype(np.float32)
+    y = (np.arange(n) % 10 == 0).astype(np.int64)
+    X[:, 10] += 4.5 * y
+    X[:, 11:36] = X[:, [10]] + 0.02 * rng.normal(size=(n, 25)).astype(np.float32)
+    X[:, 400] -= 4.0 * y
+    X[:, 950] += 3.8 * y
+    picks = protocol._mrmr_wide_picks(X, y, True, np.zeros(c, bool), 500, 8, [n, c])
+    assert len(picks) == 8 and all(len(p) == 500 and len(np.unique(p)) == 500 for p in picks)
+    assert {400, 950}.issubset(set(picks[0].tolist()))
+    assert len(set(range(10, 36)).intersection(set(picks[0].tolist()))) == 1
+
+    grid = np.linspace(0.0, 20.0, c, dtype=np.float32)
+    centres = rng.uniform(2.0, 18.0, size=(n, 1)).astype(np.float32)
+    spec = np.exp(-0.5 * ((grid[None, :] - centres) / 1.2) ** 2) + 0.01 * rng.normal(size=(n, c)).astype(np.float32)
+    spec_picks = protocol._mrmr_wide_picks(spec, centres.reshape(-1), False, None, 500, 8, [n, c])
+    assert all(len(p) == 500 and p.max() - p.min() > 1000 for p in spec_picks)
+
+
+def test_the_random_half_of_the_passes_reads_every_column():
+    """On a table with many columns per row half of the passes are chosen and half are blocks of one random order: together the blocks hold every column."""
+    from tabpoint._impl import protocol
+
+    rng = np.random.default_rng(1)
+    for n, c in ((100, 10000), (92, 6772), (100, 2048), (30, 640)):
+        X = rng.normal(size=(n, c)).astype(np.float32)
+        y = (np.arange(n) % 4 == 0).astype(np.int64)
+        passes = max(8, 2 * max(4, -(-c // 500)))
+        picks = protocol._mrmr_wide_picks(X, y, True, np.zeros(c, bool), 500, passes, [n, c])
+        assert len(picks) == passes and all(len(p) == 500 and len(np.unique(p)) == 500 for p in picks)
+        read = np.zeros(c, int)
+        for p in picks[passes // 2:]:
+            read[p] += 1
+        assert read.min() >= 1 and read.max() - read.min() <= 1
+
+
+def test_blocks_of_one_column_order_reach_every_column():
+    """The passes of a table read in blocks of one random order of its columns reach every column, also when only some of the passes run (more_rows)."""
+    from tabpoint._impl import protocol
+
+    for c in (2001, 2400, 4000, 4001, 6400, 10000):
+        for runs in (lambda i: True, lambda i: i % 2 == 0, lambda i: i % 8 in (0, 3, 4, 7)):
+            passes, blocks = protocol._block_passes(c, 500, 8, runs)
+            ran = [b for i, b in enumerate(blocks) if runs(i)]
+            assert len(blocks) == passes and ran == list(range(len(ran)))
+            assert all(b is None for i, b in enumerate(blocks) if not runs(i))
+            order = np.random.default_rng(0).permutation(c)
+            read = np.zeros(c, int)
+            for b in ran:
+                read[np.take(order, np.arange(b * 500, (b + 1) * 500), mode="wrap")] += 1
+            assert read.min() >= 1 and read.max() - read.min() <= 1
+        assert protocol._block_passes(c, 500, 8, lambda i: True)[0] == max(8, -(-c // 500))
+
+
+@needs_weights
+def test_the_cell_rule_reads_blocks_above_2000_columns(monkeypatch):
+    """With exactly 2,000 columns a table of the cell rule is read as in version 0.5.0, bit for bit; with more columns it is read in blocks."""
+    from tabpoint._impl._runtime import SETTINGS
+
+    monkeypatch.setitem(SETTINGS, "POINT_COLUMN_CELLS", "100000")      # the cell rule at a size that a test on the CPU can afford
+    rng = np.random.default_rng(9)
+    X = rng.normal(size=(140, 2400)).astype(np.float32)
+    y = (X[:, 7] + X[:, 1500] > 0).astype(int)
+
+    def read(columns, **options):
+        clf = TabPOINTClassifier(device="cpu", **options)
+        clf._reading_override = (4, 8)
+        return clf.fit(X[:130, :columns], y[:130]).predict_proba(X[130:, :columns])
+
+    # 130 training rows, 15.4 and 18.5 columns per row. column_subsets_below_rows=1 is the reading of version 0.5.0.
+    np.testing.assert_array_equal(read(2000), read(2000, column_subsets_below_rows=1))
+    assert not np.array_equal(read(2400), read(2400, column_subsets_below_rows=1))
+
+
+@needs_weights
+def test_table_with_far_more_columns_than_rows_stays_strictly_inductive():
+    """A table with over twenty times as many columns as training rows (60 x 1,280), mostly zeros, is read in chosen column subsets and on a logarithmic scale, and a row gets the same prediction alone and in a batch."""
+    rng = np.random.default_rng(11)
+    n, c = 68, 1280
+    mask_nz = rng.random((n, c)) > 0.75
+    X = np.where(mask_nz, np.exp(rng.normal(2.0, 2.2, size=(n, c))), 0.0).astype(np.float32)
+    y = (np.arange(n) % 5 == 0).astype(int)
+    X[:, 5] += 250.0 * y
+    X[:, 333] += 180.0 * y
+    clf = TabPOINTClassifier(device="cpu")
+    clf._reading_override = (4, 8)
+    clf.fit(X[:60], y[:60])
+    proba = clf.predict_proba(X[60:])
+    assert proba.shape == (8, 2) and np.allclose(proba.sum(axis=1), 1.0, atol=1e-5)
+    alone = np.vstack([clf.predict_proba(X[60 + i:61 + i]) for i in range(4)])
+    np.testing.assert_allclose(alone, proba[:4], rtol=0, atol=1e-4)
+
+
+@needs_weights
+def test_the_new_reading_needs_twenty_times_as_many_columns_as_rows():
+    """Below twenty columns per training row a wide table is read as in version 0.5.0, bit for bit; above, the reading differs."""
+    rng = np.random.default_rng(5)
+    c = 640
+    X = rng.normal(size=(200, c)).astype(np.float32)
+    y = (X[:, 7] + X[:, 400] > 0).astype(int)
+
+    def read(rows, **options):
+        clf = TabPOINTClassifier(device="cpu", **options)
+        clf._reading_override = (4, 8)
+        return clf.fit(X[:rows], y[:rows]).predict_proba(X[190:])
+
+    # 60 training rows: 640 / 60 = 10.7 columns per row. column_subsets_below_rows=1 is the reading of version 0.5.0.
+    np.testing.assert_array_equal(read(60), read(60, column_subsets_below_rows=1))
+    # 30 training rows: 640 / 30 = 21.3 columns per row
+    assert not np.array_equal(read(30), read(30, column_subsets_below_rows=1))

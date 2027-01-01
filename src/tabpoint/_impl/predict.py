@@ -7,28 +7,71 @@ from .inputs import clip_sigma, standardize_context
 from .quantile import ColumnQuantiles
 from . import readout as _readout
 DECOYS = dict(fraction=0.0, draws=1, mode='hide')
-VIEW = dict(transform='identity', signs=None)
+VIEW = dict(transform='identity', signs=None, sparse=True)
 VIEW_TRANSFORMS = ('identity', 'power', 'robust', 'rank')
 
 def yeo_johnson(context, values):
     from . import power as power
     return power.yeo_johnson(context, values)
 
+def _precompress_sparse_counts(table, keeps, features):
+    if not VIEW.get('sparse', True) or SETTINGS.get('POINT_SPARSE_ROBUST', '1') == '0' or VIEW['transform'] not in ('robust', 'identity'):
+        return table
+    fit_rows = keeps[0]
+    if int(fit_rows.sum()) < 8:
+        return table
+    cols = features.nonzero().flatten()
+    if len(cols) == 0:
+        return table
+    ctx_raw = table[0][fit_rows][:, cols]
+    finite = torch.isfinite(ctx_raw)
+    cnt = finite.sum(0).clamp_min(1)
+    cmin = torch.where(finite, ctx_raw, torch.inf).amin(0)
+    at_min = (finite & (ctx_raw <= cmin[None, :] + 1e-6)).sum(0).float() / cnt.float()
+    pos_mask = finite & (ctx_raw > cmin[None, :] + 1e-6)
+    has_pos = pos_mask.sum(0) >= 3
+    if not bool((at_min >= 0.45).any()):
+        return table
+    pos_vals = torch.where(pos_mask, ctx_raw - cmin[None, :], torch.nan)
+    pos_med = torch.nanmedian(pos_vals, dim=0).values
+    pos_med = torch.where(torch.isfinite(pos_med) & (pos_med > 1e-9), pos_med, torch.ones_like(pos_med))
+    cmax = torch.where(finite, ctx_raw - cmin[None, :], 0.0).amax(0)
+    is_sparse_skew = torch.isfinite(cmin) & (at_min >= 0.45) & has_pos & ((cmax / pos_med) >= 8.0)
+    if not bool(is_sparse_skew.any()):
+        return table
+    out = table.clone()
+    all_vals = out[0][:, cols]
+    shifted = (all_vals - cmin[None, :]).clamp_min(0.0)
+    logged = torch.log1p(shifted / pos_med[None, :])
+    logged = torch.where(torch.isfinite(all_vals), logged, all_vals)
+    out[0][:, cols] = torch.where(is_sparse_skew[None, :], logged, all_vals)
+    return out
+
 def member_values(table, categorical, keeps, features):
+    table_in = _precompress_sparse_counts(table, keeps, features)
     if VIEW['transform'] == 'identity':
-        x = standardize_context(table, categorical, torch.zeros_like(table, dtype=torch.bool), keeps, clip=features)
+        x = standardize_context(table_in, categorical, torch.zeros_like(table_in, dtype=torch.bool), keeps, clip=features)
     else:
-        x = standardize_context(table, categorical, torch.zeros_like(table, dtype=torch.bool), keeps, clip=False)
+        x = standardize_context(table_in, categorical, torch.zeros_like(table_in, dtype=torch.bool), keeps, clip=False)
         fit = torch.isfinite(x) & keeps[..., None]
         columns = features.nonzero().flatten()
         every, context = (x[0][:, columns], torch.where(fit[0][:, columns], x[0][:, columns], torch.nan))
         if VIEW['transform'] == 'power':
             moved = yeo_johnson(context, every)
         elif VIEW['transform'] == 'robust':
-            levels = torch.tensor([0.25, 0.5, 0.75], dtype=context.dtype, device=context.device)
-            step = max(1, 8000000 // max(1, context.shape[0]))
-            low, median, high = torch.cat([torch.nanquantile(context[:, i:i + step], levels, dim=0) for i in range(0, context.shape[1], step)], 1)
-            moved = (every - median) / torch.where(low == high, torch.ones_like(high), high - low)
+            if VIEW.get('sparse', True) and SETTINGS.get('POINT_SPARSE_ROBUST', '1') != '0':
+                levels = torch.tensor([0.10, 0.25, 0.50, 0.75, 0.90], dtype=context.dtype, device=context.device)
+                step = max(1, 8000000 // max(1, context.shape[0]))
+                q10, low, median, high, q90 = torch.cat([torch.nanquantile(context[:, i:i + step], levels, dim=0) for i in range(0, context.shape[1], step)], 1)
+                iqr = high - low
+                wide_iqr = q90 - q10
+                scale = torch.where(iqr > 1e-6, iqr, torch.where(wide_iqr > 1e-6, wide_iqr, torch.ones_like(iqr)))
+                moved = (every - median) / scale
+            else:
+                levels = torch.tensor([0.25, 0.5, 0.75], dtype=context.dtype, device=context.device)
+                step = max(1, 8000000 // max(1, context.shape[0]))
+                low, median, high = torch.cat([torch.nanquantile(context[:, i:i + step], levels, dim=0) for i in range(0, context.shape[1], step)], 1)
+                moved = (every - median) / torch.where(low == high, torch.ones_like(high), high - low)
             moved = moved / (1 + (moved / 3.0).square()).sqrt()
         elif VIEW['transform'] == 'rank':
             moved = ColumnQuantiles(context.transpose(0, 1)).transform(every.transpose(0, 1)).transpose(0, 1).to(every.dtype)

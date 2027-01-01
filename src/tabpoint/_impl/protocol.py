@@ -142,6 +142,146 @@ MORE_ROWS_TABLE = 500000         # more_rows: tables of at most this many traini
 MORE_ROWS_CELLS = 16000000
 MORE_ROWS_CELLS_LONG = 8000000   # longer tables
 
+def _greedy_diverse_pick(order, zc, k, stages=(0.85, 0.92, 0.96, 0.985, 0.996, 1.01)):
+    c_n = len(order)
+    chosen_mask = np.zeros(c_n, dtype=bool)
+    selected = []
+    for max_corr in stages:
+        if max_corr > 1.0:
+            rem = order[~chosen_mask[order]][:k - len(selected)]
+            selected.extend(rem.tolist())
+            break
+        if selected:
+            blocked = np.abs(zc[:, selected].T @ zc).max(axis=0) > max_corr
+        else:
+            blocked = np.zeros(c_n, dtype=bool)
+        for j in order:
+            jj = int(j)
+            if chosen_mask[jj] or blocked[jj]:
+                continue
+            chosen_mask[jj] = True
+            selected.append(jj)
+            if len(selected) >= k:
+                return np.sort(np.asarray(selected, dtype=np.int64))
+            blocked |= np.abs(zc[:, jj] @ zc) > max_corr
+    return np.sort(np.asarray(selected[:k], dtype=np.int64))
+
+def _block_passes(n_columns, columns, passes, runs):
+    """A table read in blocks of one random order of its columns: the number of passes it takes for the passes that run to read
+    every column, and for each pass the block it reads (None for a pass that does not run). `runs(i)` tells whether pass i runs."""
+    need = -(-n_columns // columns)
+    total = passes
+    while sum(1 for i in range(total) if runs(i)) < need and total < passes + 64 * need:
+        total += 1
+    blocks, done = [], 0
+    for i in range(total):
+        blocks.append(done if runs(i) else None)
+        done += 1 if runs(i) else 0
+    return total, blocks
+
+
+def _mrmr_wide_picks(support, target, classification, mask, columns, passes, seed):
+    rng0 = np.random.default_rng(seeded(43))
+    if len(support) > 4096:
+        r_idx = np.sort(rng0.choice(len(support), 4096, replace=False))
+        xs, ys = (np.asarray(support[r_idx], np.float32), np.asarray(target)[r_idx])
+    else:
+        xs, ys = (np.asarray(support, np.float32), np.asarray(target))
+    n_s, c_n = xs.shape
+    bad = ~np.isfinite(xs)
+    if bad.any():
+        all_bad = bad.all(axis=0)
+        with np.errstate(all='ignore'):
+            med = np.nanmedian(np.where(all_bad[None, :], np.float32(0.0), xs), axis=0).astype(np.float32)
+        med = np.where(np.isfinite(med), med, np.float32(0.0))
+        xs = np.where(bad, med[None, :], xs)
+    xc = xs - xs.mean(axis=0, keepdims=True)
+    xstd = xc.std(axis=0, keepdims=True)
+    valid_col = xstd.reshape(-1) > 1e-8
+    z_raw = xc / np.where(xstd > 1e-8, xstd, np.float32(1.0))
+    ranks = np.argsort(np.argsort(xs, axis=0, kind='mergesort'), axis=0, kind='mergesort').astype(np.float32)
+    rc = ranks - np.float32(0.5 * (n_s - 1))
+    rstd = rc.std(axis=0, keepdims=True)
+    z_rank = rc / np.where(rstd > 1e-8, rstd, np.float32(1.0))
+    f_raw = np.zeros(c_n, dtype=np.float64)
+    f_rnk = np.zeros(c_n, dtype=np.float64)
+    G = yn = None
+    if classification:
+        _, inv, cnts = np.unique(ys, return_inverse=True, return_counts=True)
+        k_cls = len(cnts)
+        if k_cls > 1 and n_s > k_cls:
+            G = np.zeros((n_s, k_cls), dtype=np.float32)
+            G[np.arange(n_s), inv] = 1.0
+            cnt_col = np.maximum(cnts.astype(np.float32)[:, None], 1.0)
+            s_raw = G.T @ z_raw
+            r2_raw = np.clip(((s_raw * s_raw) / cnt_col).sum(axis=0) / max(1, n_s), 0.0, 0.9999)
+            f_raw = r2_raw / (1.0 - r2_raw) * ((n_s - k_cls) / max(1, k_cls - 1))
+            s_rnk = G.T @ z_rank
+            r2_rnk = np.clip(((s_rnk * s_rnk) / cnt_col).sum(axis=0) / max(1, n_s), 0.0, 0.9999)
+            f_rnk = r2_rnk / (1.0 - r2_rnk) * ((n_s - k_cls) / max(1, k_cls - 1))
+    else:
+        yf = np.asarray(ys, np.float32)
+        yc = yf - yf.mean()
+        ystd = float(yc.std())
+        if ystd > 1e-12 and n_s > 2:
+            yn = yc / ystd
+            y_rk = np.argsort(np.argsort(yf, kind='mergesort'), kind='mergesort').astype(np.float32)
+            y_rk = (y_rk - np.float32(0.5 * (n_s - 1))) / max(float(y_rk.std()), 1e-8)
+            r2_raw = np.clip(((yn @ z_raw) / n_s) ** 2, 0.0, 0.9999)
+            r2_rnk = np.clip(((y_rk @ z_rank) / n_s) ** 2, 0.0, 0.9999)
+            f_raw = r2_raw / (1.0 - r2_raw) * max(1, n_s - 2)
+            f_rnk = r2_rnk / (1.0 - r2_rnk) * max(1, n_s - 2)
+    if mask is not None and np.any(mask) and (G is not None or yn is not None):
+        for j in np.flatnonzero(mask):
+            u, u_inv, u_cnt = np.unique(xs[:, j], return_inverse=True, return_counts=True)
+            m_cat = len(u)
+            if not 3 <= m_cat <= min(64, max(3, n_s // 2)):
+                continue
+            if G is not None:
+                joint = np.bincount(u_inv * G.shape[1] + inv, minlength=m_cat * G.shape[1]).reshape(m_cat, G.shape[1]).astype(np.float64)
+                p_g = np.maximum(cnts.astype(np.float64) / n_s, 1e-12)
+                cond = joint / np.maximum(u_cnt[:, None], 1.0)
+                r2_cat = float((((cond - p_g[None, :]) ** 2 / (p_g[None, :] * (1.0 - p_g[None, :]).clip(1e-6))) * (u_cnt[:, None] / n_s)).mean(axis=1).sum())
+                r2_adj = max(0.0, min(0.9999, (r2_cat - (m_cat - 1) / max(1, n_s - 1))))
+            else:
+                g_sum = np.bincount(u_inv, weights=yn.astype(np.float64), minlength=m_cat)
+                r2_cat = float(((g_sum * g_sum) / np.maximum(u_cnt, 1.0)).sum() / max(1, n_s))
+                r2_adj = max(0.0, min(0.9999, (r2_cat - (m_cat - 1) / max(1, n_s - 1)) / max(1e-6, 1.0 - (m_cat - 1) / max(1, n_s - 1))))
+            f_cat = r2_adj / (1.0 - r2_adj) * max(1, n_s - 2)
+            f_raw[j] = max(f_raw[j], f_cat)
+            f_rnk[j] = max(f_rnk[j], f_cat)
+    f_raw = np.where(valid_col, np.maximum(f_raw, 0.0), 0.0)
+    f_rnk = np.where(valid_col, np.maximum(f_rnk, 0.0), 0.0)
+    l_raw = np.log1p(f_raw)
+    l_rnk = np.log1p(f_rnk)
+    score = 0.5 * (l_raw / max(float(l_raw.max()), 1e-12)) + 0.5 * (l_rnk / max(float(l_rnk.max()), 1e-12))
+    if n_s > 512:
+        c_rows = np.sort(np.random.default_rng(seeded(47)).choice(n_s, 512, replace=False))
+        zc = z_rank[c_rows].copy()
+    else:
+        zc = z_rank.copy()
+    zc = zc - zc.mean(axis=0, keepdims=True)
+    znorm = np.linalg.norm(zc, axis=0, keepdims=True)
+    zc = (zc / np.where(znorm > 1e-8, znorm, np.float32(1.0))).astype(np.float32)
+    n_rel = max(1, passes // 2) if passes > 1 else 1
+    picks = []
+    blocks = None
+    for i in range(passes):
+        if i < n_rel:
+            if i == 0:
+                s_i = np.where(valid_col, score, -10.0)
+            else:
+                rng_i = np.random.default_rng(seeded([143, *seed, i]))
+                s_i = np.where(valid_col, score + rng_i.gumbel(scale=0.25, size=c_n), -10.0)
+            order = np.argsort(-s_i, kind='stable')
+            picks.append(_greedy_diverse_pick(order, zc, columns))
+        else:
+            if blocks is None:      # one permutation of the columns, read block by block: no column twice before every column once
+                blocks = np.random.default_rng(seeded(43)).permutation(c_n)
+            j = i - n_rel
+            picks.append(np.sort(np.take(blocks, np.arange(j * columns, (j + 1) * columns), mode='wrap')))
+    return picks
+
 @torch.no_grad()
 def diffusion_predict(checkpoint_path, train, y, query, task, **options):
     if len(query) == 1:
@@ -294,9 +434,18 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
     def chosen_views(predict, target, classification, support, q):
         n_views = max(1, views)
         target = np.asarray(target)
+        wide_mode = SETTINGS.get('POINT_WIDE_MODE', 'hyb_mrmr')
         column_cells = int(SETTINGS.get('POINT_COLUMN_CELLS', '0')) or cells
         column_rows = int(SETTINGS.get('POINT_COLUMN_ROWS', '0'))
-        column_rule = bags > 0 and columns > 0 and (support.shape[1] > columns) and (cells <= 0 or support.shape[0] * support.shape[1] > column_cells or support.shape[0] < column_rows)
+        legacy_reading = column_rows > 0      # column_subsets_below_rows: the reading of version 0.5.0
+        many_columns = False
+        if wide_mode == 'v050' or legacy_reading:
+            column_rule = bags > 0 and columns > 0 and (support.shape[1] > columns) and (cells <= 0 or support.shape[0] * support.shape[1] > column_cells or support.shape[0] < column_rows)
+        else:
+            # far more columns than training rows: column subsets whatever the size, four of them chosen on the training rows, and
+            # the reading of sparse columns. Every other table keeps the rule of 0.5.0 (random subsets above the cell budget).
+            many_columns = columns > 0 and support.shape[1] > columns and support.shape[1] >= float(SETTINGS.get('POINT_COLUMN_RATIO', '20')) * support.shape[0]
+            column_rule = bags > 0 and columns > 0 and (support.shape[1] > columns) and (cells <= 0 or support.shape[0] * support.shape[1] > column_cells or many_columns)
         if _rotate == 'probe' and (not column_rule):
             from . import long_tables as _long_tables
             raise _long_tables.RotateTable()
@@ -338,19 +487,36 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
             order = np.random.default_rng(seeded(47)).permutation(len(support))
             subsets = [np.sort(order[b * part:(b + 1) * part] if (b + 1) * part <= len(order) else np.random.default_rng(seeded(47 + b)).choice(len(support), min(part, len(support)), replace=False)) for b in range(count)]
         passes = max(n_views, len(subsets), n_bags if column_rule else 1)
+        if column_rule and many_columns and wide_mode == 'hyb_mrmr':
+            # half of the passes are chosen on the training rows, half are random blocks: enough of them to read every column
+            passes = max(passes, 2 * max(4, -(-support.shape[1] // columns)))
+        cover = blocks = None
+        if column_rule and (not many_columns) and (not legacy_reading) and wide_mode == 'hyb_mrmr' and support.shape[1] > 4 * columns:
+            # the cell rule on a table with more than 2,000 columns: every pass that runs reads one block of a permutation of the
+            # columns, and the table gets as many passes as it takes to read every column (8 up to 4,000 columns)
+            cover = np.random.default_rng(seeded(43)).permutation(support.shape[1])
+            passes, blocks = _block_passes(support.shape[1], columns, passes, lambda i: kept is None or recipe != 'transforms' or es.VIEW_TRANSFORMS[i % n_views % len(es.VIEW_TRANSFORMS)] in kept)
         if passes > 1 or column_rule:
             _log(f'[tabpoint] {passes} passes: {n_views} views' + (f', column rule {columns} of {support.shape[1]}' if column_rule else '') + (f', {len(subsets)} row subset(s) of {len(subsets[0])}' if subsets[0] is not None else ''))
         if budget != cells:
             read = len(shards.parts[0]) if shards is not None else len(subsets[0]) if subsets[0] is not None else len(support)
             run = sum(1 for i in range(passes) if kept is None or recipe != 'transforms' or es.VIEW_TRANSFORMS[i % n_views % len(es.VIEW_TRANSFORMS)] in kept)
             _log(f'[tabpoint] more rows per pass: {read:,} rows a pass, {budget:,} cells per pass (released reading: {cells:,} cells); {run} of the {passes} passes are run')
+        wide_picks = None
+        if column_rule and wide_mode == 'hyb_mrmr' and many_columns:
+            wide_picks = _mrmr_wide_picks(support, target, classification, mask, columns, passes, seed)
+        sparse_rows = float(SETTINGS.get('POINT_SPARSE_ROWS', '400'))
+        sparse_active = (not legacy_reading) and (many_columns or len(support) < sparse_rows)
         outs = []
         try:
             for i in range(passes):
                 view = i % n_views
                 if kept is not None and recipe == 'transforms' and es.VIEW_TRANSFORMS[view % len(es.VIEW_TRANSFORMS)] not in kept:
                     continue      # more_rows: a pass keeps what its index gives it (view, column subset, row subset or shard)
-                pick = np.sort(np.random.default_rng(seeded(43 + i)).choice(support.shape[1], columns, replace=False)) if column_rule else None
+                if column_rule:
+                    pick = wide_picks[i] if wide_picks is not None else np.sort(np.take(cover, np.arange(blocks[i] * columns, (blocks[i] + 1) * columns), mode='wrap')) if cover is not None else np.sort(np.random.default_rng(seeded(43 + i)).choice(support.shape[1], columns, replace=False))
+                else:
+                    pick = None
                 part_rows = subsets[i % len(subsets)]
                 sx, tg, qx = (support, target, q)
                 if part_rows is not None:
@@ -376,7 +542,7 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
                             part[ok, c] = np.where(values[at] == part[ok, c], moved[at], np.nan)      # a code the context lacks: missing
                     sx, qx = (sx.astype(support.dtype), qx.astype(support.dtype))
                 es.FEATURE_TYPES['mask'] = mask if pick is None else mask[pick]
-                es.VIEW.update(transform=es.VIEW_TRANSFORMS[view % len(es.VIEW_TRANSFORMS)] if recipe == 'transforms' else 'identity', signs=None if view == 0 else signs if pick is None else signs[pick])
+                es.VIEW.update(transform=es.VIEW_TRANSFORMS[view % len(es.VIEW_TRANSFORMS)] if recipe == 'transforms' else 'identity', signs=None if view == 0 else signs if pick is None else signs[pick], sparse=sparse_active)
                 if classification:
                     order_c = np.arange(classes) if view == 0 else np.random.default_rng(seeded([47, *seed, view])).permutation(classes)
                     if shards is not None:
@@ -393,7 +559,7 @@ def _diffusion_predict_rows(checkpoint_path, train, y, query, task, *, n_out=Non
                     else:
                         outs.append(flip * np.asarray(predict(sx, flip * np.asarray(tg, np.float64), qx), np.float64))
         finally:
-            es.VIEW.update(transform='identity', signs=None)
+            es.VIEW.update(transform='identity', signs=None, sparse=True)
             es.FEATURE_TYPES['mask'] = mask
         stack = np.stack(outs)
         if classification:
